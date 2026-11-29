@@ -52,6 +52,14 @@ namespace chepp {
 
             int see_capture_depth{6};
             int see_capture_margin{15};
+            int see_quiet_depth{8};
+            int see_quiet_margin{50};
+
+            int fp_depth{8};
+            int fp_base{100};
+            int fp_mult{90};
+
+            int qs_delta_margin{150};
 
             int singular_depth{6};
             int singular_tt_depth_margin{3};
@@ -97,6 +105,12 @@ namespace chepp {
             f("HistPruneMargin", p.history_prune_margin, 500, 16000);
             f("SeeCaptureDepth", p.see_capture_depth, 1, 12);
             f("SeeCaptureMargin", p.see_capture_margin, 1, 100);
+            f("SeeQuietDepth", p.see_quiet_depth, 1, 16);
+            f("SeeQuietMargin", p.see_quiet_margin, 5, 200);
+            f("FpDepth", p.fp_depth, 1, 16);
+            f("FpBase", p.fp_base, 0, 400);
+            f("FpMult", p.fp_mult, 20, 300);
+            f("QsDeltaMargin", p.qs_delta_margin, 0, 600);
             f("SingularDepth", p.singular_depth, 4, 12);
             f("SingularTtDepthMargin", p.singular_tt_depth_margin, 1, 6);
             f("SingularDoubleMargin", p.singular_double_margin, 0, 100);
@@ -600,6 +614,16 @@ namespace chepp {
                         continue;
                     }
 
+                    if (!in_check && lmr_depth <= sp.fp_depth &&
+                        ss().static_eval + sp.fp_base + sp.fp_mult * lmr_depth <= alpha) {
+                        skip_quiets = true;
+                        continue;
+                    }
+
+                    if (lmr_depth <= sp.see_quiet_depth && see(ss().position(), m) < -sp.see_quiet_margin * lmr_depth) {
+                        continue;
+                    }
+
                 } else {
                     if (depth <= sp.see_capture_depth && see(ss().position(), m) < -sp.see_capture_margin * depth * depth) {
                         continue;
@@ -650,6 +674,7 @@ namespace chepp {
 
                 reduction += as_int(!improving);
                 reduction -= as_int(is_pv);
+                reduction -= as_int(ss().position->in_check(ss().position->side_to_move()));
                 reduction += as_int(is_quiet);
 
                 reduction -= is_quiet ? refutation_move ? 2 : s / sp.lmr_history_div : 0;
@@ -807,6 +832,15 @@ namespace chepp {
             // skip losing captures once two moves were searched
             if (!in_check && s < selector.params().good_capture && move_count > 1) {
                 continue;
+            }
+
+            // a capture that cannot bring the score back to alpha even with a margin
+            if (!in_check && m.type_of() != PROMOTION && pos->is_capture(m)) {
+                const int futility = stand_pat + piece_value(pos->captured_by_move(m)) + m_parameters.qs_delta_margin;
+                if (futility <= alpha) {
+                    best_eval = std::max(best_eval, futility);
+                    continue;
+                }
             }
 
             do_move(m);
