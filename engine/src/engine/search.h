@@ -76,6 +76,7 @@ namespace chepp {
         Statistics  m_statistics;
         SearchStack m_search_stack;
         Move        root_best_move;
+        std::array<uint64_t, 4096> m_root_move_nodes{};
 
         void
         init_cache() {
@@ -188,6 +189,9 @@ namespace chepp {
 
         void
         IterativeDeepening();
+
+        [[nodiscard]] double
+        time_scale(int depth, int stability, int score_drop) const;
         int
         AspirationWindow(int depth, int prev_eval);
         int
@@ -200,6 +204,8 @@ namespace chepp {
     SearchThread::IterativeDeepening() {
         int prev_eval        = evaluate();
         m_statistics.t_start = std::chrono::high_resolution_clock::now();
+        Move prev_best       = Move::none();
+        int  stability       = 0;
 
         for (int depth = 1; m_tm->update_depth(depth), !m_tm->should_stop(); ++depth) {
             const int eval = AspirationWindow(depth, prev_eval);
@@ -208,7 +214,11 @@ namespace chepp {
             if (m_tm->should_stop()) { // the iteration was cut short, its result is discarded
                 break;
             }
-            prev_eval = eval;
+            const int score_drop = prev_eval - eval;
+            prev_eval            = eval;
+
+            stability     = root_best_move == prev_best ? std::min(stability + 1, 4) : 0;
+            prev_best     = root_best_move;
 
             if (m_thread_id == 0) {
                 std::string score;
@@ -235,8 +245,27 @@ namespace chepp {
                              m_statistics.tb_hits,
                              format_pv_line(pv));
                 std::fflush(stdout);
+
+                if (m_tm->soft_limit_reached(time_scale(depth, stability, score_drop))) {
+                    m_tm->stop();
+                }
             }
         }
+    }
+
+    inline double
+    SearchThread::time_scale(const int depth, const int stability, const int score_drop) const {
+        if (depth < 6 || root_best_move == Move::none()) {
+            return 1.0;
+        }
+        static constexpr std::array<double, 5> stability_scale{2.0, 1.3, 1.05, 0.9, 0.8};
+
+        const double best_nodes = static_cast<double>(m_root_move_nodes[root_best_move.raw() & 0xFFF]);
+        const double fraction   = best_nodes / static_cast<double>(std::max<uint64_t>(m_statistics.nodes, 1));
+        const double node_scale = (1.5 - fraction) * 1.35;
+        const double drop_scale = std::clamp(1.0 + score_drop / 100.0, 0.9, 1.6);
+
+        return stability_scale[stability] * node_scale * drop_scale;
     }
 
     inline int
@@ -522,6 +551,7 @@ namespace chepp {
 
             int new_depth = depth + extension;
 
+            const uint64_t nodes_before = m_statistics.nodes;
             do_move(m);
             m_tt->prefetch(ss().position->hash());
             move_count++;
@@ -560,6 +590,10 @@ namespace chepp {
             }
 
             undo_move();
+
+            if (is_root) {
+                m_root_move_nodes[m.raw() & 0xFFF] += m_statistics.nodes - nodes_before;
+            }
 
             if (m_tm->should_stop()) {
                 if (!is_root) return 0;
