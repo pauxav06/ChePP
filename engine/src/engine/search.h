@@ -125,9 +125,11 @@ namespace chepp {
                               const int                                   id,
                               TimeManager*                                tm,
                               TT*                                         tt,
+                              CorrectionHistory*                          correction,
                               const Positions&                            pos,
                               const std::shared_ptr<nnue::Network>& network)
-            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_search_stack(pos, network) {
+            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(correction),
+              m_search_stack(pos, network) {
             init_cache();
         }
         // control
@@ -137,6 +139,7 @@ namespace chepp {
         // shared states
         TimeManager* m_tm;
         TT*          m_tt;
+        CorrectionHistory* m_correction;
         // thread local states
         Cache       m_cache;
         Statistics  m_statistics;
@@ -434,8 +437,10 @@ namespace chepp {
             eval   = ss().static_eval;
         } else if (in_check) {
             ss().static_eval = eval = 0;
+            ss().raw_eval           = 0;
         } else {
-            ss().static_eval = eval = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
+            ss().raw_eval    = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
+            ss().static_eval = eval = m_correction->correct(pos(), ss().raw_eval);
         }
 
         if (!is_root && ss().excluded == Move::none()) {
@@ -445,7 +450,7 @@ namespace chepp {
                             static_cast<int16_t>(TT::store_score(tb, ply())),
                             TT::EXACT,
                             Move::none(),
-                            static_cast<int16_t>(ss().static_eval));
+                            static_cast<int16_t>(ss().raw_eval));
                 return tb;
             }
         }
@@ -521,7 +526,7 @@ namespace chepp {
                                     static_cast<int16_t>(TT::store_score(score, ply())),
                                     TT::LOWER,
                                     m,
-                                    static_cast<int16_t>(ss().static_eval));
+                                    static_cast<int16_t>(ss().raw_eval));
                         return score;
                     }
                 }
@@ -722,10 +727,17 @@ namespace chepp {
                         static_cast<int16_t>(TT::store_score(best_score, ply())),
                         bound,
                         local_best_move,
-                        static_cast<int16_t>(ss().static_eval));
+                        static_cast<int16_t>(ss().raw_eval));
 
         if (alpha != alpha_org && ss().excluded == Move::none()) {
             ss().best_move = local_best_move;
+        }
+
+        if (!in_check && ss().excluded == Move::none() && !m_tm->should_stop() &&
+            (local_best_move == Move::none() || !pos->is_capture(local_best_move)) &&
+            !(bound == TT::LOWER && best_score <= ss().static_eval) &&
+            !(bound == TT::UPPER && best_score >= ss().static_eval) && std::abs(best_score) < MATE_IN_MAX_PLY) {
+            m_correction->update(pos(), depth, best_score - ss().static_eval);
         }
 
         return best_score;
@@ -759,12 +771,14 @@ namespace chepp {
         int stand_pat = -INF;
         int best_eval = -INF;
         if (!in_check) {
-            stand_pat = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
+            ss().raw_eval = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
+            stand_pat     = m_correction->correct(pos(), ss().raw_eval);
             if (stand_pat >= beta) return stand_pat;
             if (stand_pat > alpha) alpha = stand_pat;
             best_eval = stand_pat;
         }
         ss().static_eval = in_check ? 0 : stand_pat;
+        if (in_check) ss().raw_eval = 0;
 
         auto       moves  = pseudo_legal_moves(ss().position());
         const auto filter = [&](const Move move) {
@@ -818,7 +832,7 @@ namespace chepp {
                     static_cast<int16_t>(TT::store_score(best_eval, ply())),
                     bound,
                     best_move,
-                    static_cast<int16_t>(ss().static_eval));
+                    static_cast<int16_t>(ss().raw_eval));
 
         return best_eval;
     }
@@ -831,6 +845,13 @@ namespace chepp {
         TimeManager m_tm{};
         TT*         m_tt{};
         Position    m_root{};
+        // one per thread, kept between searches
+        std::vector<std::unique_ptr<CorrectionHistory>> m_corrections{};
+
+        void
+        clear_histories() {
+            for (const auto& c : m_corrections) c->clear();
+        }
 
         void
         set(const size_t                                numThreads,
@@ -848,8 +869,12 @@ namespace chepp {
             m_tm.configure(tm_params, pos.last().side_to_move(), tm_constraints);
             m_tt = tt;
             m_root = pos.last();
+            while (m_corrections.size() < m_nb_threads) {
+                m_corrections.emplace_back(std::make_unique<CorrectionHistory>());
+            }
             for (size_t i = 0; i < m_nb_threads; i++) {
-                threads.emplace_back(std::make_unique<SearchThread>(params, i, &m_tm, tt, pos, network.get()));
+                threads.emplace_back(
+                    std::make_unique<SearchThread>(params, i, &m_tm, tt, m_corrections[i].get(), pos, network.get()));
             }
         }
 

@@ -24,7 +24,8 @@ namespace chepp {
             nnue::Network* network{};
 
             bool is_repetition{false};
-            int  static_eval{0};
+            int  static_eval{0}; // corrected
+            int  raw_eval{0};
 
             Move excluded{Move::none()};
             int  single_extensions{0};

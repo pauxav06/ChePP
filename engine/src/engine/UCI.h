@@ -415,6 +415,7 @@ namespace chepp {
                 return;
             }
             m_tt.reset();
+            m_thread_handler.clear_histories();
             m_pos.clear();
             m_pos.set_fen(start_fen);
         }
