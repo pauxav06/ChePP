@@ -145,6 +145,8 @@ namespace chepp {
         Statistics  m_statistics;
         SearchStack m_search_stack;
         Move        root_best_move;
+        int         completed_depth{0};
+        int         root_score{-INF};
         std::array<uint64_t, 4096> m_root_move_nodes{};
 
         void
@@ -277,7 +279,8 @@ namespace chepp {
         Move prev_best       = Move::none();
         int  stability       = 0;
 
-        for (int depth = 1; m_tm->update_depth(depth), !m_tm->should_stop(); ++depth) {
+        const int max_depth = std::min(m_tm->depth_limit(), MAX_PLY - 1);
+        for (int depth = 1; depth <= max_depth && !m_tm->should_stop(); ++depth) {
             const int eval = AspirationWindow(depth, prev_eval);
             assert(eval > -INF && eval < INF);
 
@@ -286,6 +289,8 @@ namespace chepp {
             }
             const int score_drop = prev_eval - eval;
             prev_eval            = eval;
+            completed_depth      = depth;
+            root_score           = eval;
 
             stability     = root_best_move == prev_best ? std::min(stability + 1, 4) : 0;
             prev_best     = root_best_move;
@@ -320,6 +325,9 @@ namespace chepp {
                     m_tm->stop();
                 }
             }
+        }
+        if (m_thread_id == 0) {
+            m_tm->stop();
         }
     }
 
@@ -918,16 +926,37 @@ namespace chepp {
             return res;
         }
 
+        // Each finished thread votes for its move, weighted by its depth and by how much its score
+        // beats the worst one; a mate found by any thread wins.
         [[nodiscard]] Move
         get_best_move() const {
-            std::unordered_map<Move, int> move_votes;
+            const SearchThread* best = threads.front().get();
+            if (m_nb_threads == 1) {
+                return best->root_best_move;
+            }
 
-            for (const auto& t : threads) move_votes[t->root_best_move]++;
+            int min_score = INF;
+            for (const auto& t : threads) {
+                if (t->completed_depth > 0) min_score = std::min(min_score, t->root_score);
+            }
 
-            const auto it =
-                std::ranges::max_element(move_votes, [](const auto& a, const auto& b) { return a.second < b.second; });
+            std::unordered_map<Move, int64_t> votes;
+            for (const auto& t : threads) {
+                if (t->completed_depth == 0) continue;
+                votes[t->root_best_move] += static_cast<int64_t>(t->root_score - min_score + 14) * t->completed_depth;
+            }
 
-            return it != move_votes.end() ? Move{it->first} : Move{};
+            for (const auto& t : threads) {
+                if (t->completed_depth == 0 || t->root_best_move == Move::none()) continue;
+                if (best->completed_depth == 0 || best->root_best_move == Move::none()) {
+                    best = t.get();
+                } else if (t->root_score >= MATE_IN_MAX_PLY || best->root_score >= MATE_IN_MAX_PLY) {
+                    if (t->root_score > best->root_score) best = t.get();
+                } else if (votes[t->root_best_move] > votes[best->root_best_move]) {
+                    best = t.get();
+                }
+            }
+            return best->root_best_move;
         }
 
         [[nodiscard]] uint64_t

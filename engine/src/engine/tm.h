@@ -61,12 +61,9 @@ class TimeManager {
         m_stop.store(true, std::memory_order_relaxed);
     }
 
-    // Stops before starting an iteration deeper than the "go depth" limit.
-    void
-    update_depth(const int depth) {
-        if (depth > m_constraints.depth) {
-            stop();
-        }
+    [[nodiscard]] int
+    depth_limit() const {
+        return m_constraints.depth;
     }
 
     void
