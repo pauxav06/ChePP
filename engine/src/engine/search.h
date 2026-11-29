@@ -312,11 +312,12 @@ namespace chepp {
                     1);
                 const auto pv = get_pv(m_base_pos, root_best_move);
                 fmt::println(stdout,
-                             "info score {} depth {} nodes {} nps {} tbhits {} pv {}",
+                             "info score {} depth {} nodes {} nps {} hashfull {} tbhits {} pv {}",
                              score,
                              depth,
                              m_statistics.nodes,
                              m_statistics.nodes * 1000 / static_cast<uint64_t>(elapsed),
+                             m_tt->hashfull(),
                              m_statistics.tb_hits,
                              format_pv_line(pv));
                 std::fflush(stdout);

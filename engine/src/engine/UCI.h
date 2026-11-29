@@ -355,7 +355,7 @@ namespace chepp {
         UCIEngine(std::unique_ptr<nnue::NetworkHandle> network, const Options options)
             : m_network(std::move(network)) {
             const bool enable_tuning = options.enable_tuning;
-            m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 64, 8192, [this] {
+            m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 1, 65536, [this] {
                 m_tt.resize(static_cast<size_t>(m_params.hash_size));
                 fmt::println(stdout, "info string Hash {}", m_params.hash_size);
                 return true;
