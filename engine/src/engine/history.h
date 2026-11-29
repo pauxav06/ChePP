@@ -158,6 +158,28 @@ namespace chepp {
         std::array<std::array<std::array<int16_t, SIZE>, N_COLORS>, N_COLORS> m_non_pawn{};
     };
 
+    // Everything a search thread learns that is kept from one search to the next.
+    struct Histories {
+        History             quiet{};
+        CaptureHistory      capture{};
+        ContinuationHistory continuation{};
+        CorrectionHistory   correction{};
+
+        void
+        clear() {
+            for (auto& row : quiet.m_hist) row.fill(HistoryBonus{});
+            for (auto& rows : capture.m_hist) {
+                for (auto& row : rows) row.fill(HistoryBonus{});
+            }
+            for (auto& rows : continuation.m_hist) {
+                for (History& h : rows) {
+                    for (auto& row : h.m_hist) row.fill(HistoryBonus{});
+                }
+            }
+            correction.clear();
+        }
+    };
+
 } // namespace chepp
 
 #endif // HISTORY_H

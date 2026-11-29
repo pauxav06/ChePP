@@ -125,11 +125,11 @@ namespace chepp {
                               const int                                   id,
                               TimeManager*                                tm,
                               TT*                                         tt,
-                              CorrectionHistory*                          correction,
+                              Histories&                                  histories,
                               const Positions&                            pos,
                               const std::shared_ptr<nnue::Network>& network)
-            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(correction),
-              m_search_stack(pos, network) {
+            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(&histories.correction),
+              m_search_stack(pos, network, histories) {
             init_cache();
         }
         // control
@@ -846,11 +846,11 @@ namespace chepp {
         TT*         m_tt{};
         Position    m_root{};
         // one per thread, kept between searches
-        std::vector<std::unique_ptr<CorrectionHistory>> m_corrections{};
+        std::vector<std::unique_ptr<Histories>> m_histories{};
 
         void
         clear_histories() {
-            for (const auto& c : m_corrections) c->clear();
+            for (const auto& h : m_histories) h->clear();
         }
 
         void
@@ -869,12 +869,12 @@ namespace chepp {
             m_tm.configure(tm_params, pos.last().side_to_move(), tm_constraints);
             m_tt = tt;
             m_root = pos.last();
-            while (m_corrections.size() < m_nb_threads) {
-                m_corrections.emplace_back(std::make_unique<CorrectionHistory>());
+            while (m_histories.size() < m_nb_threads) {
+                m_histories.emplace_back(std::make_unique<Histories>());
             }
             for (size_t i = 0; i < m_nb_threads; i++) {
                 threads.emplace_back(
-                    std::make_unique<SearchThread>(params, i, &m_tm, tt, m_corrections[i].get(), pos, network.get()));
+                    std::make_unique<SearchThread>(params, i, &m_tm, tt, *m_histories[i], pos, network.get()));
             }
         }
 

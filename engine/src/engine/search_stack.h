@@ -40,10 +40,11 @@ namespace chepp {
             CaptureHistory*    capture_history{};
         };
 
-        explicit SearchStack(const Positions& positions, const std::shared_ptr<nnue::Network>& network)
+        explicit SearchStack(const Positions&                      positions,
+                             const std::shared_ptr<nnue::Network>& network,
+                             Histories&                            histories)
             : m_positions(positions), m_network(network), m_nodes(std::make_unique<Node[]>(MAX_PLY)),
-              m_history(std::make_unique<History>()), m_capture_history(std::make_unique<CaptureHistory>()),
-              m_continuation_history(std::make_unique<ContinuationHistory>()) {
+              m_histories(histories) {
             m_network->init(m_positions.last());
             update_last_node();
         }
@@ -100,12 +101,12 @@ namespace chepp {
             node.single_extensions = node.prev != nullptr ? m_nodes[ply() - 1].single_extensions : 0;
             node.double_extensions = node.prev != nullptr ? m_nodes[ply() - 1].double_extensions : 0;
 
-            node.history              = m_history.get();
-            node.capture_history      = m_capture_history.get();
+            node.history              = &m_histories.quiet;
+            node.capture_history      = &m_histories.capture;
             node.continuation_history = node.prev == nullptr ? nullptr
                                         : node.position->move() == Move::null()
                                             ? nullptr
-                                            : &m_continuation_history->get_relevant_history(node.position());
+                                            : &m_histories.continuation.get_relevant_history(node.position());
         }
 
         void
@@ -126,9 +127,7 @@ namespace chepp {
         std::shared_ptr<nnue::Network> m_network;
         std::unique_ptr<Node[]>              m_nodes;
 
-        std::unique_ptr<History>             m_history{};
-        std::unique_ptr<CaptureHistory>      m_capture_history{};
-        std::unique_ptr<ContinuationHistory> m_continuation_history{};
+        Histories&                           m_histories;
     };
 } // namespace chepp
 
