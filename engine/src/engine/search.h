@@ -19,29 +19,95 @@
 #include <vector>
 
 namespace chepp {
-    inline std::function<int(bool, int, int)> default_lmr = [](const bool quiet, const int d, const int m) {
-        return quiet ? static_cast<int>(0.2 + std::log(m) * std::log(d) / 3.55)
-                     : static_cast<int>(1.35 + std::log(m) * std::log(d) / 2.75);
-    };
-
-    inline std::function<int(bool, int)> default_lmp = [](const bool improving, int d) {
-        d = std::clamp(d, 0, 8);
-        return improving ? static_cast<int>(4 + 4 * d * d / 4.5) : static_cast<int>(2.5 + 2 * d * d / 4.5);
-    };
-
     struct SearchThread {
-        // can be overridden by UCI default params, and themself overridden by user
+        // values in hundredths are divided by 100 where they are used
         struct Parameters {
-            int aspiration_window_activation_depth{8};
-            int aspiration_window_default_value{50};
-            int aspiration_window_multiplicative_factor{2};
+            int asp_depth{8};
+            int asp_window{50};
+            int asp_growth{2};
 
-            std::function<int(bool, int)>      lmp{default_lmp};
-            std::function<int(bool, int, int)> lmr{default_lmr};
+            int rfp_depth{9};
+            int rfp_margin{77};
+            int rfp_parent_eval_div{400};
+
+            int nmp_depth{3};
+            int nmp_improving_margin{76};
+            int nmp_base_reduction{3};
+            int nmp_depth_div{3};
+
+            int probcut_depth{3};
+            int probcut_margin{100};
+            int probcut_reduction{4};
+
+            int iir_depth{7};
+
+            int lmp_depth{7};
+            int lmp_improving_base{400}; // hundredths
+            int lmp_improving_mult{89};  // hundredths
+            int lmp_base{250};           // hundredths
+            int lmp_mult{44};            // hundredths
+
+            int history_prune_lmr_depth{3};
+            int history_prune_margin{4000};
+
+            int see_capture_depth{6};
+            int see_capture_margin{15};
+
+            int singular_depth{6};
+            int singular_tt_depth_margin{3};
+            int singular_double_margin{20};
+            int singular_max_single{5};
+            int singular_max_double{2};
+
+            int lmr_quiet_base{20};    // hundredths
+            int lmr_quiet_div{355};    // hundredths
+            int lmr_noisy_base{135};   // hundredths
+            int lmr_noisy_div{275};    // hundredths
+            int lmr_history_div{4000};
+            int lmr_deeper_base{70};
+            int lmr_deeper_mult{12};
 
             MoveSelector::Params scoring_parameters{};
-
         };
+
+        // Calls f(name, value, min, max) for every tunable search parameter.
+        template <typename F>
+        static void
+        for_each_tunable(Parameters& p, F&& f) {
+            f("AspDepth", p.asp_depth, 1, 20);
+            f("AspWindow", p.asp_window, 5, 200);
+            f("AspGrowth", p.asp_growth, 2, 4);
+            f("RfpDepth", p.rfp_depth, 1, 16);
+            f("RfpMargin", p.rfp_margin, 20, 200);
+            f("RfpParentEvalDiv", p.rfp_parent_eval_div, 50, 2000);
+            f("NmpDepth", p.nmp_depth, 1, 8);
+            f("NmpImprovingMargin", p.nmp_improving_margin, 0, 200);
+            f("NmpBaseReduction", p.nmp_base_reduction, 1, 6);
+            f("NmpDepthDiv", p.nmp_depth_div, 1, 8);
+            f("ProbcutDepth", p.probcut_depth, 2, 10);
+            f("ProbcutMargin", p.probcut_margin, 20, 400);
+            f("ProbcutReduction", p.probcut_reduction, 2, 6);
+            f("IirDepth", p.iir_depth, 2, 12);
+            f("LmpDepth", p.lmp_depth, 1, 12);
+            f("LmpImprovingBase", p.lmp_improving_base, 0, 1000);
+            f("LmpImprovingMult", p.lmp_improving_mult, 10, 300);
+            f("LmpBase", p.lmp_base, 0, 1000);
+            f("LmpMult", p.lmp_mult, 10, 300);
+            f("HistPruneLmrDepth", p.history_prune_lmr_depth, 1, 8);
+            f("HistPruneMargin", p.history_prune_margin, 500, 16000);
+            f("SeeCaptureDepth", p.see_capture_depth, 1, 12);
+            f("SeeCaptureMargin", p.see_capture_margin, 1, 100);
+            f("SingularDepth", p.singular_depth, 4, 12);
+            f("SingularTtDepthMargin", p.singular_tt_depth_margin, 1, 6);
+            f("SingularDoubleMargin", p.singular_double_margin, 0, 100);
+            f("LmrQuietBase", p.lmr_quiet_base, -100, 200);
+            f("LmrQuietDiv", p.lmr_quiet_div, 150, 600);
+            f("LmrNoisyBase", p.lmr_noisy_base, -100, 300);
+            f("LmrNoisyDiv", p.lmr_noisy_div, 150, 600);
+            f("LmrHistoryDiv", p.lmr_history_div, 1000, 16000);
+            f("LmrDeeperBase", p.lmr_deeper_base, 0, 200);
+            f("LmrDeeperMult", p.lmr_deeper_mult, 0, 50);
+        }
 
         struct Cache {
             std::array<std::array<int, MAX_MOVES>, 2>                      lmp{};
@@ -80,17 +146,18 @@ namespace chepp {
 
         void
         init_cache() {
-            for (int improving = 0; improving < 2; ++improving) {
-                for (int d = 1; d < MAX_MOVES; ++d) {
-                    m_cache.lmp[improving][d] = m_parameters.lmp(improving == 1, d);
-                }
+            const Parameters& p = m_parameters;
+            for (int d = 1; d < MAX_MOVES; ++d) {
+                const int dd       = std::min(d, 8) * std::min(d, 8);
+                m_cache.lmp[0][d] = (p.lmp_base + p.lmp_mult * dd) / 100;
+                m_cache.lmp[1][d] = (p.lmp_improving_base + p.lmp_improving_mult * dd) / 100;
             }
 
-            for (int quiet = 0; quiet < 2; ++quiet) {
-                for (int d = 1; d < MAX_PLY; ++d) {
-                    for (int m = 1; m < MAX_MOVES; ++m) {
-                        m_cache.lmr[quiet][d][m] = m_parameters.lmr(quiet == 1, d, m);
-                    }
+            for (int d = 1; d < MAX_PLY; ++d) {
+                for (int m = 1; m < MAX_MOVES; ++m) {
+                    const double lm   = std::log(m) * std::log(d);
+                    m_cache.lmr[0][d][m] = static_cast<int>(p.lmr_noisy_base / 100.0 + lm / (p.lmr_noisy_div / 100.0));
+                    m_cache.lmr[1][d][m] = static_cast<int>(p.lmr_quiet_base / 100.0 + lm / (p.lmr_quiet_div / 100.0));
                 }
             }
         }
@@ -270,7 +337,7 @@ namespace chepp {
 
     inline int
     SearchThread::AspirationWindow(const int depth, const int prev_eval) {
-        if (depth < m_parameters.aspiration_window_activation_depth) {
+        if (depth < m_parameters.asp_depth) {
             const int eval = Negamax(depth, -INF_SCORE, INF_SCORE, false);
             if (!m_tm->should_stop() || root_best_move == Move::none()) {
                 root_best_move = ss().best_move;
@@ -278,7 +345,7 @@ namespace chepp {
             return eval;
         }
 
-        int window = m_parameters.aspiration_window_default_value;
+        int window = m_parameters.asp_window;
         int alpha  = prev_eval - window;
         int beta   = prev_eval + window;
 
@@ -290,10 +357,10 @@ namespace chepp {
 
         while (eval <= alpha || eval >= beta) {
             if (eval <= alpha) {
-                window = window * m_parameters.aspiration_window_multiplicative_factor;
+                window = window * m_parameters.asp_growth;
                 alpha  = std::clamp(eval - window, -INF_SCORE, INF_SCORE);
             } else if (eval >= beta) {
-                window         = window * m_parameters.aspiration_window_multiplicative_factor;
+                window         = window * m_parameters.asp_growth;
                 beta           = std::clamp(eval + window, -INF_SCORE, INF_SCORE);
                 root_best_move = ss().best_move;
             }
@@ -394,19 +461,20 @@ namespace chepp {
                 eval = tt_score;
             }
 
-            if (ply() >= 2 && depth < 9 && eval >= beta &&
+            const Parameters& sp = m_parameters;
+            if (ply() >= 2 && depth < sp.rfp_depth && eval >= beta &&
                 pos->occupancy().popcount() > 4 // disable when nnue uses last bucket with high evals
-                && eval - ((depth - as_int(improving)) * 77) - ss().prev->static_eval / 400 >= beta &&
+                && eval - ((depth - as_int(improving)) * sp.rfp_margin) - ss().prev->static_eval / sp.rfp_parent_eval_div >= beta &&
                 std::abs(eval) < MATE_IN_MAX_PLY && tt_move == Move::none()) {
                 return eval;
             }
 
-            if (cutnode && ss().static_eval > (beta - 76 * as_int(improving)) &&
-                pos->occupancy(pos->side_to_move(), KNIGHT, BISHOP, ROOK, QUEEN).any() && depth >= 3 &&
+            if (cutnode && ss().static_eval > (beta - sp.nmp_improving_margin * as_int(improving)) &&
+                pos->occupancy(pos->side_to_move(), KNIGHT, BISHOP, ROOK, QUEEN).any() && depth >= sp.nmp_depth &&
                 (!tt_hit.has_value() || tt_hit->bound == TT::LOWER || eval >= beta)) {
                 assert(pos->move().is_ok());
 
-                int reduction = 3 + depth / 3;
+                int reduction = sp.nmp_base_reduction + depth / sp.nmp_depth_div;
 
                 do_move(Move::null());
                 int score = -Negamax(depth - reduction, -beta, -beta + 1, !cutnode);
@@ -421,8 +489,8 @@ namespace chepp {
                 }
             }
 
-            int rbeta = std::min(beta + 100, MATE - MAX_PLY - 1);
-            if (depth >= 3 && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit.has_value() || eval >= rbeta || tt_hit->depth < depth - 3)) {
+            int rbeta = std::min(beta + sp.probcut_margin, MATE - MAX_PLY - 1);
+            if (depth >= sp.probcut_depth && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit.has_value() || eval >= rbeta || tt_hit->depth < depth - 3)) {
                 if (moves.empty()) moves = pseudo_legal_moves(pos());
                 const Position& p = pos();
                 MoveSelector    move_selector{moves | std::views::filter([&p](const Move m) {
@@ -442,14 +510,14 @@ namespace chepp {
                     score = -QSearch(-rbeta, -rbeta + 1);
 
                     if (score >= rbeta) {
-                        score = -Negamax(depth - 4, -rbeta, -rbeta + 1, !cutnode);
+                        score = -Negamax(depth - sp.probcut_reduction, -rbeta, -rbeta + 1, !cutnode);
                     }
 
                     undo_move();
 
                     if (score >= rbeta) {
                         m_tt->store(ss().position->hash(),
-                                    static_cast<uint16_t>(depth - 3),
+                                    static_cast<uint16_t>(depth - sp.probcut_reduction + 1),
                                     static_cast<int16_t>(TT::store_score(score, ply())),
                                     TT::LOWER,
                                     m,
@@ -460,7 +528,8 @@ namespace chepp {
             }
         }
 
-        if (cutnode && depth >= 7 && tt_move == Move::none()) {
+        const Parameters& sp = m_parameters;
+        if (cutnode && depth >= sp.iir_depth && tt_move == Move::none()) {
             depth--;
         }
 
@@ -507,25 +576,25 @@ namespace chepp {
                 const int lmr_depth = std::max(0, depth - reduction);
 
                 if (is_quiet) {
-                    if (!in_check && !is_pv && depth <= 7 &&
+                    if (!in_check && !is_pv && depth <= sp.lmp_depth &&
                         (int)explored_quiets.size() > m_cache.lmp.at(as_int<Usize>(improving)).at(depth)) {
                         skip_quiets = true;
                         continue;
                     }
 
-                    if (lmr_depth < 3 && !refutation_move && s < -4000 * depth) {
+                    if (lmr_depth < sp.history_prune_lmr_depth && !refutation_move && s < -sp.history_prune_margin * depth) {
                         continue;
                     }
 
                 } else {
-                    if (depth <= 6 && see(ss().position(), m) < -15 * depth * depth) {
+                    if (depth <= sp.see_capture_depth && see(ss().position(), m) < -sp.see_capture_margin * depth * depth) {
                         continue;
                     }
                 }
             }
 
-            if (!is_root && tt_hit.has_value() && depth >= (6 + as_int(is_pv)) && (m == tt_move) && tt_hit->bound == TT::LOWER &&
-                abs(tt_score) < MATE && tt_hit->depth >= depth - 3 && ss().excluded == Move::none()) {
+            if (!is_root && tt_hit.has_value() && depth >= (sp.singular_depth + as_int(is_pv)) && (m == tt_move) && tt_hit->bound == TT::LOWER &&
+                abs(tt_score) < MATE && tt_hit->depth >= depth - sp.singular_tt_depth_margin && ss().excluded == Move::none()) {
                 int singular_beta  = tt_score - depth;
                 int singular_depth = (depth - 1) / 2;
 
@@ -533,10 +602,10 @@ namespace chepp {
                 int singular_score = Negamax(singular_depth, singular_beta - 1, singular_beta, cutnode);
                 ss().excluded      = Move::none();
 
-                if (singular_score < singular_beta && ss().single_extensions < 5) {
+                if (singular_score < singular_beta && ss().single_extensions < sp.singular_max_single) {
                     extension = 1;
                     ss().single_extensions++;
-                    if (!is_pv && singular_score < singular_beta - 20 && ss().double_extensions < 2) {
+                    if (!is_pv && singular_score < singular_beta - sp.singular_double_margin && ss().double_extensions < sp.singular_max_double) {
                         extension = 2;
                         ss().double_extensions++;
                     }
@@ -569,7 +638,7 @@ namespace chepp {
                 reduction -= as_int(is_pv);
                 reduction += as_int(is_quiet);
 
-                reduction -= is_quiet ? refutation_move ? 2 : s / 4000 : 0;
+                reduction -= is_quiet ? refutation_move ? 2 : s / sp.lmr_history_div : 0;
 
                 reduction = std::min(depth - 1, std::max(1, reduction));
 
@@ -577,7 +646,7 @@ namespace chepp {
 
                 do_full_search = score > alpha && reduction != 1;
 
-                bool deeper = score > best_score + 70 + 12 * (new_depth - reduction);
+                bool deeper = score > best_score + sp.lmr_deeper_base + sp.lmr_deeper_mult * (new_depth - reduction);
                 new_depth += as_int(deeper);
             }
 

@@ -382,10 +382,14 @@ namespace chepp {
             m_param_handler.add<EngineParamButton>("Tune Async", [this] {
                 return m_network->tune();
             });
-            if (enable_tuning) // to tune magic values
-            {
-                m_param_handler.add<EngineParamSpin>(
-                    "AspWin min depth", m_params.tunables.aspiration_window_activation_depth, 7, 1, 10);
+            if (enable_tuning) {
+                const auto add_spin = [this](const char* name, int& value, const int min, const int max) {
+                    m_param_handler.add<EngineParamSpin>(name, value, value, min, max);
+                };
+                SearchThread::for_each_tunable(m_params.tunables, add_spin);
+                add_spin("TmMovesToGo", m_params.tm.moves_to_go, 5, 60);
+                add_spin("TmIncPct", m_params.tm.inc_pct, 0, 100);
+                add_spin("TmHardMult", m_params.tm.hard_mult, 1, 10);
             }
         }
 

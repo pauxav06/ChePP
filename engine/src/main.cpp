@@ -14,7 +14,13 @@ main(int argc, char** argv) {
         fmt::println(stderr, "error: failed to load network: {}", network.error());
         return 1;
     }
-    auto engine = UCIEngine::create(std::move(*network), UCIEngine::Options{});
+    // "--tune" as first argument exposes the search parameters as UCI options
+    const bool tune = argc > 1 && std::string_view{argv[1]} == "--tune";
+    if (tune) {
+        --argc;
+        ++argv;
+    }
+    auto engine = UCIEngine::create(std::move(*network), UCIEngine::Options{.enable_tuning = tune});
     if (!engine.has_value()) {
         fmt::println(stderr, "error: failed to start engine: {}", engine.error());
         return 1;
