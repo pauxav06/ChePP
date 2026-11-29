@@ -114,7 +114,9 @@ TEST(Accumulator, LoadRejectsShortInput) {
     auto layer = registry.make_layer<arch::Psqt>();
     ASSERT_NE(layer, nullptr);
     const std::vector<U8> bytes(10);
-    EXPECT_FALSE(layer->load(bytes).has_value());
+    const auto            res = layer->load(bytes);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().code, Errc::TruncatedNetwork);
 }
 
 TEST(Accumulator, BestKernelIsReturned) {

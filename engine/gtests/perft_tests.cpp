@@ -38,9 +38,7 @@ namespace chepp {
             Positions pos{};
             pos.set_fen(test_case.fen);
             for (size_t d = 1; d < test_case.expected_perfts.size(); ++d) {
-                size_t out = 0;
-                perft(pos.last(), d, out);
-                EXPECT_EQ(out, test_case.expected_perfts[d]) << "Failed on " << test_case.name << " at depth " << d;
+                EXPECT_EQ(perft(pos.last(), static_cast<int>(d)), test_case.expected_perfts[d]) << "Failed on " << test_case.name << " at depth " << d;
             }
         }
     }

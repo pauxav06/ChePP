@@ -7,7 +7,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "bitboard.h"
+#include "magics.h"
+#include "rays.h"
 #include "format.h"
 #include "span.h"
 #include <argparse/argparse.hpp>
@@ -17,8 +18,8 @@ namespace fs = std::filesystem;
 
 inline bool
 write_magic_bishops(std::ofstream& out) {
-    using namespace movegen::detail;
-    using bishop_t = MagicsBase<BISHOP, ShiftIndexer>;
+    using namespace magics;
+    using bishop_t = MagicTable<BISHOP, ShiftIndexer>;
     const auto b = std::make_unique<bishop_t>();
     b->init();
     std::vector<uint8_t> bytes;
@@ -29,8 +30,8 @@ write_magic_bishops(std::ofstream& out) {
 
 inline bool
 write_magic_bishops_pext(std::ofstream& out) {
-    using namespace movegen::detail;
-    using bishop_t = MagicsBase<BISHOP, PEXTIndexer>;
+    using namespace magics;
+    using bishop_t = MagicTable<BISHOP, PEXTIndexer>;
     const auto b = std::make_unique<bishop_t>();
     b->init();
     std::vector<uint8_t> bytes;
@@ -42,8 +43,8 @@ write_magic_bishops_pext(std::ofstream& out) {
 
 inline bool
 write_magic_rooks_pext(std::ofstream& out) {
-    using namespace movegen::detail;
-    auto b = std::make_unique<MagicsBase<ROOK, PEXTIndexer>>();
+    using namespace magics;
+    auto b = std::make_unique<MagicTable<ROOK, PEXTIndexer>>();
     b->init();
     std::vector<uint8_t> bytes;
     b->write(std::back_inserter(bytes));
@@ -53,8 +54,8 @@ write_magic_rooks_pext(std::ofstream& out) {
 
 inline bool
 write_magic_rooks(std::ofstream& out) {
-    using namespace movegen::detail;
-    auto b = std::make_unique<MagicsBase<ROOK, ShiftIndexer>>();
+    using namespace magics;
+    auto b = std::make_unique<MagicTable<ROOK, ShiftIndexer>>();
     b->init();
     std::vector<uint8_t> bytes;
     b->write(std::back_inserter(bytes));
@@ -62,9 +63,21 @@ write_magic_rooks(std::ofstream& out) {
     return out.good();
 }
 
+template <typename F>
+std::unique_ptr<rays::SquareTable>
+make_square_table(F&& f) {
+    auto res = std::make_unique<rays::SquareTable>();
+    for (const Square a : SQUARES) {
+        for (const Square b : SQUARES) {
+            (*res)[idx(a)][idx(b)] = f(a, b);
+        }
+    }
+    return res;
+}
+
 inline bool
 write_lines(std::ofstream& out) {
-    auto l = std::make_unique<movegen::detail::lines_type>(std::in_place, movegen::detail::compute_lines);
+    auto l = make_square_table(rays::line);
     std::vector<uint8_t> bytes;
     utils::write_range(*l, std::back_inserter(bytes));
     out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -73,7 +86,7 @@ write_lines(std::ofstream& out) {
 
 inline bool
 write_from_to(std::ofstream& out) {
-    auto l = std::make_unique<movegen::detail::lines_type>(std::in_place, movegen::detail::compute_from_to);
+    auto l = make_square_table(rays::segment);
     std::vector<uint8_t> bytes;
     utils::write_range(*l, std::back_inserter(bytes));
     out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());

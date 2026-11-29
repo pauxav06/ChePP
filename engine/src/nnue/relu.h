@@ -39,7 +39,7 @@ template <IsClippedRelu Op>
 struct Layer<Op> {
     virtual ~Layer() = default;
 
-    [[nodiscard]] virtual tl::expected<Usize, std::string> load(std::span<const U8> bytes) noexcept = 0;
+    [[nodiscard]] virtual Result<Usize> load(std::span<const U8> bytes) noexcept = 0;
     [[nodiscard]] virtual std::string                      name() const noexcept                    = 0;
 };
 

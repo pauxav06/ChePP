@@ -14,13 +14,13 @@ template <IsAccumulator Op>
 struct LayerDef<Op> final : Layer<Op> {
     using typename Layer<Op>::Value;
 
-    [[nodiscard]] tl::expected<Usize, std::string> load(const std::span<const U8> bytes) noexcept override {
+    [[nodiscard]] Result<Usize> load(const std::span<const U8> bytes) noexcept override {
         constexpr Usize weights_bytes = Op::weights_size * sizeof(Value);
         constexpr Usize biases_bytes  = Op::biases_size * sizeof(Value);
 
         if (bytes.size() < weights_bytes + biases_bytes) {
-            return tl::unexpected{
-                fmt::format("{}: expected {} bytes, got {}", name(), weights_bytes + biases_bytes, bytes.size())};
+            return fail(Errc::TruncatedNetwork,
+                        fmt::format("{}: expected {} bytes, got {}", name(), weights_bytes + biases_bytes, bytes.size()));
         }
 
         m_weights.resize(Op::weights_size);

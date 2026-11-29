@@ -8,15 +8,13 @@
 namespace chepp {
     struct MoveSelector {
 
-        enum class Stage { Root, Search, QSearch, ProbCut };
+        enum class Stage { Search, QSearch, ProbCut };
 
         struct Params {
             int tt_bonus        = 20'000'000;
             int killer1_bonus   = 9'000'000;
             int killer2_bonus   = 8'000'000;
             int good_capture    = 10'000'000;
-            int probcut_capture = 10'000'000;
-            int root_bonus      = 10'000'000;
         };
 
         template <std::ranges::range Range>
@@ -125,16 +123,6 @@ namespace chepp {
             MoveScoreT score = 0;
 
             switch (m_stage) {
-                case Stage::Root: {
-                    const auto max_nodes =
-                        std::ranges::max_element(*m_ss.refutation_history, {}, &std::pair<const Move, size_t>::second);
-                    if (max_nodes != m_ss.refutation_history->end()) {
-                        score = static_cast<MoveScoreT>(m_params.root_bonus * m_ss.refutation_history->at(m) /
-                                                        max_nodes->second);
-                    }
-                    break;
-                }
-
                 case Stage::Search: {
                     if (m == m_ss.killer1) {
                         score += m_params.killer1_bonus;
@@ -145,22 +133,25 @@ namespace chepp {
                         break;
                     }
                     if (m_ss.position->is_quiet(m)) {
-                        score += m_ss.history->at(m_ss.position(), m);
-                        if (m_ss.continuation_history) score += m_ss.continuation_history->at(m_ss.position(), m);
-                        if (m_ss.prev && m_ss.prev->continuation_history)
-                            score += m_ss.prev->continuation_history->at(m_ss.position(), m);
+                        score += m_ss.history->at(m_ss.position(), m).value();
+                        if (m_ss.continuation_history != nullptr) score += m_ss.continuation_history->at(m_ss.position(), m).value();
+                        if (m_ss.prev != nullptr && m_ss.prev->continuation_history != nullptr)
+                            score += m_ss.prev->continuation_history->at(m_ss.position(), m).value();
                         break;
                     }
                 }
                     [[fallthrough]];
-                case Stage::ProbCut: {
-                }
-                    [[fallthrough]];
+                case Stage::ProbCut:
                 case Stage::QSearch: {
-                    if (victim) {
-                        score += mvv_lva(attacker.type(), victim.type()) + HistoryBonus::max() +
-                                 m_params.good_capture * (m_ss.position->see(m) > -107) +
-                                 m_ss.capture_history->at(m_ss.position(), m);
+                    if (victim != NO_PIECE) {
+                        score += mvv_lva(type_of(attacker), type_of(victim)) + HistoryBonus::max() +
+                                 m_params.good_capture * as_int(see(m_ss.position(), m) > -107) +
+                                 m_ss.capture_history->at(m_ss.position(), m).value();
+                    }
+                    if (m.type_of() == PROMOTION) {
+                        // queen promotions rank with good captures, under-promotions last
+                        score += m.promotion_type() == QUEEN ? m_params.good_capture + piece_value(QUEEN)
+                                                             : -m_params.good_capture;
                     }
                 }
             }
@@ -169,7 +160,7 @@ namespace chepp {
 
         static int
         mvv_lva(const PieceType attacker, const PieceType victim) {
-            return victim.value() * 10 + (KING.value() - attacker.value());
+            return static_cast<int>(idx(victim)) * 10 + static_cast<int>(idx(KING) - idx(attacker));
         }
 
         Stage                    m_stage;

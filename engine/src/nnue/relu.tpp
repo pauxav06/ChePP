@@ -9,7 +9,7 @@ namespace chepp::nnue::layers {
 
 template <IsClippedRelu Op>
 struct LayerDef<Op> final : Layer<Op> {
-    [[nodiscard]] tl::expected<Usize, std::string> load(std::span<const U8>) noexcept override { return Usize{0}; }
+    [[nodiscard]] Result<Usize> load(std::span<const U8>) noexcept override { return Usize{0}; }
 
     [[nodiscard]] std::string name() const noexcept override {
         return fmt::format("ClippedReLU[{}x{} -> {}, Q={}]",

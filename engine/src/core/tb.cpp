@@ -6,6 +6,8 @@
 #if CHEPP_USE_TB
 #include "tbconfig.h"
 #include "tbprobe.c"
+// fathom macros that would clash with our code below
+#undef popcount
 #endif
 
 namespace chepp {
@@ -23,51 +25,71 @@ namespace chepp {
         fmt::println(stderr, "Failed to initialize TB: {}", path);
         return false;
 #else
-        (void)path;
-        throw std::runtime_error("TB are not enabled");
+        fmt::println(stderr, "Tablebases are not enabled in this build: {}", path);
+        return false;
 #endif
     }
 
     unsigned
-    Position::wdl_probe() const {
+    tb_max_pieces() {
 #if CHEPP_USE_TB
-        const unsigned ep_sq = ep_square() == NO_SQUARE ? 0 : ep_square().value() + 1;
-        return tb_probe_wdl(occupancy(WHITE).value(),
-                            occupancy(BLACK).value(),
-                            occupancy(KING).value(),
-                            occupancy(QUEEN).value(),
-                            occupancy(ROOK).value(),
-                            occupancy(BISHOP).value(),
-                            occupancy(KNIGHT).value(),
-                            occupancy(PAWN).value(),
-                            halfmove_clock(),
-                            castling_rights().mask(),
-                            ep_sq,
-                            side_to_move() == WHITE);
+        return TB_LARGEST;
 #else
-        throw std::runtime_error("TB are not enabled");
+        return 0;
+#endif
+    }
+
+    std::optional<TbWdl>
+    probe_wdl(const Position& pos) {
+#if CHEPP_USE_TB
+        if (TB_LARGEST == 0 || pos.castling_rights().has_any() || pos.halfmove_clock() != 0 ||
+            static_cast<unsigned>(pos.occupancy().popcount()) > TB_LARGEST) {
+            return std::nullopt;
+        }
+        const unsigned ep_sq = pos.ep_square() == NO_SQUARE ? 0 : static_cast<unsigned>(idx(pos.ep_square()));
+        const unsigned res = tb_probe_wdl(pos.occupancy(WHITE).value(),
+                            pos.occupancy(BLACK).value(),
+                            pos.occupancy(KING).value(),
+                            pos.occupancy(QUEEN).value(),
+                            pos.occupancy(ROOK).value(),
+                            pos.occupancy(BISHOP).value(),
+                            pos.occupancy(KNIGHT).value(),
+                            pos.occupancy(PAWN).value(),
+                            pos.halfmove_clock(),
+                            pos.castling_rights().mask(),
+                            ep_sq,
+                            pos.side_to_move() == WHITE);
+        if (res == TB_RESULT_FAILED) {
+            return std::nullopt;
+        }
+        return static_cast<TbWdl>(res);
+#else
+        (void)pos;
+        return std::nullopt;
 #endif
     }
 
     unsigned
-    Position::dtz_probe() const {
+    probe_dtz(const Position& pos) {
 #if CHEPP_USE_TB
-        const unsigned ep_sq = ep_square() == NO_SQUARE ? 0 : ep_square().value() + 1;
-        return tb_probe_root(occupancy(WHITE).value(),
-                             occupancy(BLACK).value(),
-                             occupancy(KING).value(),
-                             occupancy(QUEEN).value(),
-                             occupancy(ROOK).value(),
-                             occupancy(BISHOP).value(),
-                             occupancy(KNIGHT).value(),
-                             occupancy(PAWN).value(),
-                             halfmove_clock(),
-                             castling_rights().mask(),
+        const unsigned ep_sq = pos.ep_square() == NO_SQUARE ? 0 : static_cast<unsigned>(idx(pos.ep_square()));
+        return tb_probe_root(pos.occupancy(WHITE).value(),
+                             pos.occupancy(BLACK).value(),
+                             pos.occupancy(KING).value(),
+                             pos.occupancy(QUEEN).value(),
+                             pos.occupancy(ROOK).value(),
+                             pos.occupancy(BISHOP).value(),
+                             pos.occupancy(KNIGHT).value(),
+                             pos.occupancy(PAWN).value(),
+                             pos.halfmove_clock(),
+                             pos.castling_rights().mask(),
                              ep_sq,
-                             side_to_move() == WHITE,
+                             pos.side_to_move() == WHITE,
                              nullptr);
 #else
-        throw std::runtime_error("TB are not enabled");
+        (void)pos;
+        fmt::println(stderr, "Tablebases are not enabled in this build");
+        std::abort();
 #endif
     }
 } // namespace chepp

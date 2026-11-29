@@ -3,19 +3,20 @@
 #include "generated/weights.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace chepp::nnue {
 
 namespace {
 
 template <typename Op>
-tl::expected<LayerPtr<Op>, std::string> load_layer(const KernelRegistry& registry, std::span<const U8>& bytes) {
+Result<LayerPtr<Op>> load_layer(const KernelRegistry& registry, std::span<const U8>& bytes) {
     auto layer = registry.make_layer<Op>();
-    if (!layer) {
-        return tl::unexpected{std::string{"layer type not registered"}};
+    if (layer == nullptr) {
+        return fail(Errc::LayerNotRegistered);
     }
     const auto read = layer->load(bytes);
-    if (!read) {
+    if (!read.has_value()) {
         return tl::unexpected{read.error()};
     }
     bytes = bytes.subspan(*read);
@@ -41,15 +42,15 @@ Usize aligned_stride(const Usize n) {
 
 } // namespace
 
-tl::expected<Layers, std::string> load_layers(const KernelRegistry& registry, std::span<const U8> bytes) noexcept {
-    Layers      res{};
-    std::string error{};
+Result<Layers> load_layers(const KernelRegistry& registry, std::span<const U8> bytes) noexcept {
+    Layers               res{};
+    std::optional<Error> error{};
 
     auto load = [&]<typename Op>(LayerPtr<Op>& dst) {
-        if (!error.empty()) {
+        if (error.has_value()) {
             return;
         }
-        if (auto layer = load_layer<Op>(registry, bytes)) {
+        if (auto layer = load_layer<Op>(registry, bytes); layer.has_value()) {
             dst = std::move(*layer);
         } else {
             error = std::move(layer.error());
@@ -71,16 +72,16 @@ tl::expected<Layers, std::string> load_layers(const KernelRegistry& registry, st
         load(l);
     }
 
-    if (!error.empty()) {
-        return tl::unexpected{std::move(error)};
+    if (error.has_value()) {
+        return tl::unexpected{std::move(*error)};
     }
     if (!bytes.empty()) {
-        return tl::unexpected{fmt::format("network file has {} trailing bytes", bytes.size())};
+        return fail(Errc::TrailingNetworkData, fmt::format("{} bytes", bytes.size()));
     }
     return res;
 }
 
-tl::expected<Layers, std::string> load_embedded_layers(const KernelRegistry& registry) noexcept {
+Result<Layers> load_embedded_layers(const KernelRegistry& registry) noexcept {
     return load_layers(registry, std::span<const U8>{GENERATED_WEIGHTS.data(), GENERATED_WEIGHTS.size()});
 }
 
@@ -187,11 +188,11 @@ Network::Network(Kernels kernels) noexcept
 }
 
 I16* Network::accum(const Usize ply, const Color side) noexcept {
-    return m_accum_stack.data() + (ply * 2 + side.index()) * m_sizes.accum;
+    return m_accum_stack.data() + (ply * 2 + idx(side)) * m_sizes.accum;
 }
 
 I32* Network::psqt(const Usize ply, const Color side) noexcept {
-    return m_psqt_stack.data() + (ply * 2 + side.index()) * m_sizes.psqt;
+    return m_psqt_stack.data() + (ply * 2 + idx(side)) * m_sizes.psqt;
 }
 
 I32 Network::forward(const Color side) noexcept {
@@ -211,7 +212,7 @@ void Network::init(const Position& pos) noexcept {
     m_buckets.clear();
     m_top = 1;
     m_buckets.push_back(static_cast<Usize>((pos.occupancy().popcount() - 1) / 4));
-    for (const Color side : Color::all()) {
+    for (const Color side : COLORS) {
         refresh(pos, side);
     }
 }
@@ -220,7 +221,7 @@ void Network::update(const Position& prev, const Position& next) noexcept {
     DASSERT(m_top + 1 < stack_size);
     m_buckets.push_back(static_cast<Usize>((next.occupancy().popcount() - 1) / 4));
     ++m_top;
-    for (const Color side : Color::all()) {
+    for (const Color side : COLORS) {
         if (FT::needs_refresh(prev, next, side)) {
             refresh(next, side);
         } else {

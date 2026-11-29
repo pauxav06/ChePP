@@ -12,7 +12,6 @@
 #include <array>
 #include <chrono>
 #include <functional>
-#include <latch>
 #include <memory>
 #include <thread>
 #include <unordered_map>
@@ -33,9 +32,6 @@ namespace chepp {
     struct SearchThread {
         // can be overridden by UCI default params, and themself overridden by user
         struct Parameters {
-            int  n_pv{1};
-            bool use_syzygy{false};
-
             int aspiration_window_activation_depth{8};
             int aspiration_window_default_value{50};
             int aspiration_window_multiplicative_factor{2};
@@ -45,10 +41,6 @@ namespace chepp {
 
             MoveSelector::Params scoring_parameters{};
 
-            int max_history         = 16384;
-            int max_counter_history = 16384;
-
-            int tt_replacement_threshold{3};
         };
 
         struct Cache {
@@ -62,13 +54,6 @@ namespace chepp {
             uint64_t                                       tb_hits{0};
             std::chrono::high_resolution_clock::time_point t_start{};
         };
-
-        struct PvLine {
-            int32_t  score{0};
-            MoveList line{};
-        };
-
-        using PvLines = std::vector<PvLine>;
 
         explicit SearchThread(const Parameters&                           parameters,
                               const int                                   id,
@@ -96,14 +81,14 @@ namespace chepp {
         init_cache() {
             for (int improving = 0; improving < 2; ++improving) {
                 for (int d = 1; d < MAX_MOVES; ++d) {
-                    m_cache.lmp[improving][d] = m_parameters.lmp(improving, d);
+                    m_cache.lmp[improving][d] = m_parameters.lmp(improving == 1, d);
                 }
             }
 
             for (int quiet = 0; quiet < 2; ++quiet) {
                 for (int d = 1; d < MAX_PLY; ++d) {
                     for (int m = 1; m < MAX_MOVES; ++m) {
-                        m_cache.lmr[quiet][d][m] = m_parameters.lmr(quiet, d, m);
+                        m_cache.lmr[quiet][d][m] = m_parameters.lmr(quiet == 1, d, m);
                     }
                 }
             }
@@ -136,15 +121,31 @@ namespace chepp {
             // assert(!is_draw());
 
             auto eval = ss().network->forward(ss().position->side_to_move());
-            eval      = std::clamp(eval, LOSS_TB + 1, WIN_TB - 1);
+            // below the tablebase and mate score bands
+            eval = std::clamp(eval, LOSS_TB + MAX_PLY + 1, WIN_TB - MAX_PLY - 1);
             eval -= eval * ss().position->halfmove_clock() / 101;
             return eval;
+        }
+
+        // Tablebase score of the current node, or INVALID when it is not covered.
+        [[nodiscard]] int
+        probe_tablebase() {
+            const auto wdl = probe_wdl(ss().position());
+            if (!wdl.has_value()) {
+                return INVALID;
+            }
+            m_statistics.tb_hits++;
+            switch (*wdl) {
+                case TbWdl::Win: return WIN_TB - ply();
+                case TbWdl::Loss: return LOSS_TB + ply();
+                default: return 0;
+            }
         }
 
         [[nodiscard]] bool
         is_draw() const {
             return ss().is_repetition || ss().position->halfmove_clock() >= 100 ||
-                   ss().position->is_insufficient_material();
+                   is_insufficient_material(ss().position());
         }
 
         [[nodiscard]] std::vector<Move>
@@ -152,7 +153,7 @@ namespace chepp {
             Move     move = first_move;
             std::vector<Move> moves{};
             while (true) {
-                if (!positions.last().is_valid(move)) {
+                if (!is_legal_move(positions.last(), move)) {
                     break;
                 }
                 if (positions.ply() >= MAX_PLY) {
@@ -165,7 +166,7 @@ namespace chepp {
                     break;
                 }
                 auto tt_hit = m_tt->probe(positions.last().hash());
-                if (!tt_hit) {
+                if (!tt_hit.has_value()) {
                     break;
                 }
                 if (moves.size() == MAX_MOVES) {
@@ -180,18 +181,9 @@ namespace chepp {
         format_pv_line(const std::vector<Move>& pv_line) {
             std::string out;
             for (const auto m : pv_line) {
-                fmt::format_to(std::back_inserter(out), "{} ", m);
+                fmt::format_to(std::back_inserter(out), "{} ", uci::text(m));
             }
             return out;
-        }
-
-        [[nodiscard]] bool
-        causes_draw(const Move move) {
-            bool ret = false;
-            do_move(move, false);
-            if (is_draw()) ret = true;
-            undo_move(false);
-            return ret;
         }
 
         void
@@ -209,51 +201,40 @@ namespace chepp {
         int prev_eval        = evaluate();
         m_statistics.t_start = std::chrono::high_resolution_clock::now();
 
-        for (int i = 0; i < m_parameters.n_pv; ++i) {
-            for (int depth = 1; m_tm->update_depth(depth), !m_tm->should_stop(); ++depth) {
-                const int eval = AspirationWindow(depth, prev_eval);
-                assert(ss().position);
+        for (int depth = 1; m_tm->update_depth(depth), !m_tm->should_stop(); ++depth) {
+            const int eval = AspirationWindow(depth, prev_eval);
+            assert(eval > -INF && eval < INF);
 
-                assert(eval > -INF && eval < INF);
+            if (m_tm->should_stop()) { // the iteration was cut short, its result is discarded
+                break;
+            }
+            prev_eval = eval;
 
-                if (!m_tm->should_stop()) // aspiration window got cancelled, we discard the result
-                {
-                    prev_eval = eval;
-
-                    if (m_thread_id == 0) {
-                        std::string score;
-                        if (eval >= MATE_IN_MAX_PLY) {
-                            score.append("mate ");
-                            score.append(std::to_string((MATE - eval) / 2));
-                        } else if (eval <= MATED_IN_MAX_PLY) {
-                            score.append("mate ");
-                            score.append(std::to_string((MATED - eval) / 2));
-                        } else {
-                            score.append("cp ");
-                            score.append(std::to_string(eval));
-                        }
-
-                        auto t_now = std::chrono::high_resolution_clock::now();
-                        auto time_since_start =
-                            std::chrono::duration_cast<std::chrono::milliseconds>(t_now - m_statistics.t_start);
-                        time_since_start = std::max(time_since_start, std::chrono::milliseconds(1));
-                        auto nps         = m_statistics.nodes / time_since_start.count() * 1000;
-                        auto pv          = get_pv(m_base_pos, root_best_move);
-                        fmt::println(stdout,
-                                     "info score {} depth {} nodes {} nps {} tb_hits {} pv {}",
-                                     score,
-                                     depth,
-                                     m_statistics.nodes,
-                                     nps,
-                                     m_statistics.tb_hits,
-                                     format_pv_line(pv));
-                        std::fflush(stdout);
-
-                        TimeManager::UpdateInfo update_info;
-                        update_info.eval = eval;
-                        m_tm->adjust_time(update_info);
-                    }
+            if (m_thread_id == 0) {
+                std::string score;
+                if (eval >= MATE_IN_MAX_PLY) {
+                    score = fmt::format("mate {}", (MATE - eval + 1) / 2);
+                } else if (eval <= MATED_IN_MAX_PLY) {
+                    score = fmt::format("mate {}", -(eval - MATED) / 2);
+                } else {
+                    score = fmt::format("cp {}", eval);
                 }
+
+                const auto elapsed = std::max<int64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::high_resolution_clock::now() - m_statistics.t_start)
+                        .count(),
+                    1);
+                const auto pv = get_pv(m_base_pos, root_best_move);
+                fmt::println(stdout,
+                             "info score {} depth {} nodes {} nps {} tbhits {} pv {}",
+                             score,
+                             depth,
+                             m_statistics.nodes,
+                             m_statistics.nodes * 1000 / static_cast<uint64_t>(elapsed),
+                             m_statistics.tb_hits,
+                             format_pv_line(pv));
+                std::fflush(stdout);
             }
         }
     }
@@ -261,8 +242,10 @@ namespace chepp {
     inline int
     SearchThread::AspirationWindow(const int depth, const int prev_eval) {
         if (depth < m_parameters.aspiration_window_activation_depth) {
-            int eval       = Negamax(depth, -INF_SCORE, INF_SCORE, false);
-            root_best_move = ss().best_move;
+            const int eval = Negamax(depth, -INF_SCORE, INF_SCORE, false);
+            if (!m_tm->should_stop() || root_best_move == Move::none()) {
+                root_best_move = ss().best_move;
+            }
             return eval;
         }
 
@@ -303,7 +286,7 @@ namespace chepp {
         // quiescence search supposed to prevent horizon effect
         if (depth <= 0) return QSearch(alpha, beta);
 
-        if (m_thread_id == 0 && m_statistics.nodes % std::min((bit::get_msb(m_statistics.nodes) * bit::get_msb(m_statistics.nodes) * 10), 4096) == 0) {
+        if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) {
             m_tm->update_time();
         }
 
@@ -340,46 +323,58 @@ namespace chepp {
         }
 
         // Probe the TT to see if we have a candidate score
-        auto tt_hit  = m_tt->probe(ss().position->hash());
-        Move tt_move = tt_hit ? tt_hit->move : Move::none();
-        if (!tt_move) tt_hit = std::nullopt;
-        if (tt_hit) tt_hit = causes_draw(tt_move) ? std::nullopt : tt_hit;
-        int tt_score = tt_hit ? TT::read_score(tt_hit->score, ply()) : 0;
-        if (!is_pv && tt_hit && !ss().excluded && tt_hit->depth >= depth) {
-            if (tt_hit->bound == TT::Bound::EXACT || (tt_hit->bound == TT::Bound::LOWER && tt_score >= alpha) ||
-                (tt_hit->bound == TT::Bound::UPPER && tt_score <= beta)) {
+        auto       tt_hit   = m_tt->probe(ss().position->hash());
+        const Move tt_move  = tt_hit.has_value() ? tt_hit->move : Move::none();
+        const int  tt_score = tt_hit.has_value() ? TT::read_score(tt_hit->score, ply()) : 0;
+        if (!is_pv && tt_hit.has_value() && ss().excluded == Move::none() && tt_hit->depth >= depth) {
+            if (tt_hit->bound == TT::EXACT || (tt_hit->bound == TT::LOWER && tt_score >= beta) ||
+                (tt_hit->bound == TT::UPPER && tt_score <= alpha)) {
                 m_statistics.tt_hits++;
                 return tt_score;
             }
         }
-        ss().static_eval = eval = tt_hit ? tt_hit->static_eval : evaluate();
-        if (ss().excluded) tt_hit = std::nullopt;
-
-        improving = !in_check;
-        if (ply() > 1) improving &= ss().static_eval > ss().prev->prev->static_eval;
-
-        if (in_check || ss().excluded) {
+        if (ss().excluded != Move::none()) {
+            tt_hit = std::nullopt; // the entry describes the search including the excluded move
+            eval   = ss().static_eval;
+        } else if (in_check) {
             ss().static_eval = eval = 0;
-            improving               = false;
+        } else {
+            ss().static_eval = eval = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
         }
+
+        if (!is_root && ss().excluded == Move::none()) {
+            if (const int tb = probe_tablebase(); tb != INVALID) {
+                m_tt->store(ss().position->hash(),
+                            static_cast<uint16_t>(std::min(depth + 6, MAX_PLY - 1)),
+                            static_cast<int16_t>(TT::store_score(tb, ply())),
+                            TT::EXACT,
+                            Move::none(),
+                            static_cast<int16_t>(ss().static_eval));
+                return tb;
+            }
+        }
+
+        improving = !in_check && (ply() < 2 || ss().static_eval > ss().prev->prev->static_eval);
 
         MoveList moves;
 
-        if (!is_pv && !in_check && !is_root && !ss().excluded) {
-            if (tt_hit) {
+        if (!is_pv && !in_check && !is_root && ss().excluded == Move::none()) {
+            if (tt_hit.has_value() &&
+                (tt_hit->bound == TT::EXACT || (tt_hit->bound == TT::LOWER && tt_score > eval) ||
+                 (tt_hit->bound == TT::UPPER && tt_score < eval))) {
                 eval = tt_score;
             }
 
             if (ply() >= 2 && depth < 9 && eval >= beta &&
                 pos->occupancy().popcount() > 4 // disable when nnue uses last bucket with high evals
-                && eval - ((depth - improving) * 77) - ss().prev->static_eval / 400 >= beta &&
-                std::abs(eval) < MATED_IN_MAX_PLY && (!tt_move)) {
+                && eval - ((depth - as_int(improving)) * 77) - ss().prev->static_eval / 400 >= beta &&
+                std::abs(eval) < MATE_IN_MAX_PLY && tt_move == Move::none()) {
                 return eval;
             }
 
-            if (cutnode && ss().static_eval > (beta - 76 * improving) &&
-                pos->occupancy(KNIGHT, BISHOP, ROOK, QUEEN).popcount() >= 1 && depth >= 3 &&
-                (!tt_hit || tt_hit->bound == TT::LOWER || eval >= beta)) {
+            if (cutnode && ss().static_eval > (beta - 76 * as_int(improving)) &&
+                pos->occupancy(pos->side_to_move(), KNIGHT, BISHOP, ROOK, QUEEN).any() && depth >= 3 &&
+                (!tt_hit.has_value() || tt_hit->bound == TT::LOWER || eval >= beta)) {
                 assert(pos->move().is_ok());
 
                 int reduction = 3 + depth / 3;
@@ -398,10 +393,12 @@ namespace chepp {
             }
 
             int rbeta = std::min(beta + 100, MATE - MAX_PLY - 1);
-            if (depth >= 3 && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit || eval >= rbeta || tt_hit->depth < depth - 3)) {
-                if (moves.empty()) moves = gen_moves(pos());
-                MoveSelector move_selector{moves | std::views::filter(std::bind_front(&Position::is_tactical, pos())) |
-                                               std::views::filter(std::bind_front(&Position::is_legal, pos())),
+            if (depth >= 3 && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit.has_value() || eval >= rbeta || tt_hit->depth < depth - 3)) {
+                if (moves.empty()) moves = pseudo_legal_moves(pos());
+                const Position& p = pos();
+                MoveSelector    move_selector{moves | std::views::filter([&p](const Move m) {
+                                                   return p.is_tactical(m) && is_legal(p, m);
+                                               }),
                                            MoveSelector::Stage::ProbCut,
                                            ss(),
                                            m_parameters.scoring_parameters,
@@ -411,7 +408,6 @@ namespace chepp {
 
                 for (const auto [m, s] : move_selector) {
                     if (s < move_selector.params().good_capture) continue;
-                    if (m == ss().excluded) continue;
 
                     do_move(m);
                     score = -QSearch(-rbeta, -rbeta + 1);
@@ -425,17 +421,13 @@ namespace chepp {
                     if (score >= rbeta) {
                         m_tt->store(ss().position->hash(),
                                     static_cast<uint16_t>(depth - 3),
-                                    static_cast<int16_t>(score),
+                                    static_cast<int16_t>(TT::store_score(score, ply())),
                                     TT::LOWER,
                                     m,
                                     static_cast<int16_t>(ss().static_eval));
                         return score;
                     }
                 }
-            }
-
-            if (false && eval - 63 + 182 * depth <= alpha) {
-                return QSearch(alpha, beta);
             }
         }
 
@@ -450,11 +442,10 @@ namespace chepp {
 
         bool skip_quiets = false;
 
-        if (moves.empty()) moves = gen_moves(pos());
-        MoveSelector::Stage stage =
-            false && is_root && depth > 7 ? MoveSelector::Stage::Root : MoveSelector::Stage::Search;
-        MoveSelector selector{moves | std::views::filter(std::bind_front(&Position::is_legal, pos())),
-                              stage,
+        if (moves.empty()) moves = pseudo_legal_moves(pos());
+        const Position& p = pos();
+        MoveSelector    selector{moves | std::views::filter([&p](const Move m) { return is_legal(p, m); }),
+                              MoveSelector::Stage::Search,
                               ss(),
                               m_parameters.scoring_parameters,
                               tt_move};
@@ -480,14 +471,15 @@ namespace chepp {
 
             if (is_quiet && skip_quiets) continue;
 
-            if (!is_root && best_score > MATED) {
-
-                int lmr_depth =
-                    m_cache.lmr.at(is_quiet).at(std::min(depth, MAX_PLY - 1)).at(std::min(move_count, MAX_MOVES - 1));
+            // prune only once a move avoids being mated
+            if (!is_root && best_score > MATED_IN_MAX_PLY) {
+                const int reduction =
+                    m_cache.lmr.at(as_int<Usize>(is_quiet)).at(std::min(depth, MAX_PLY - 1)).at(std::min(move_count, MAX_MOVES - 1));
+                const int lmr_depth = std::max(0, depth - reduction);
 
                 if (is_quiet) {
                     if (!in_check && !is_pv && depth <= 7 &&
-                        (int)explored_quiets.size() > m_cache.lmp.at(improving).at(depth)) {
+                        (int)explored_quiets.size() > m_cache.lmp.at(as_int<Usize>(improving)).at(depth)) {
                         skip_quiets = true;
                         continue;
                     }
@@ -496,19 +488,15 @@ namespace chepp {
                         continue;
                     }
 
-                    if (false && lmr_depth <= 6 && !in_check && eval + 217 + 71 * depth <= alpha) {
-                        skip_quiets = true;
-                    }
-
                 } else {
-                    if (depth <= 6 && ss().position->see(m) < -15 * depth * depth) {
+                    if (depth <= 6 && see(ss().position(), m) < -15 * depth * depth) {
                         continue;
                     }
                 }
             }
 
-            if (!is_root && tt_hit && depth >= (6 + is_pv) && (m == tt_move) && tt_hit->bound == TT::LOWER &&
-                abs(tt_score) < MATE && tt_hit->depth >= depth - 3 && !ss().excluded) {
+            if (!is_root && tt_hit.has_value() && depth >= (6 + as_int(is_pv)) && (m == tt_move) && tt_hit->bound == TT::LOWER &&
+                abs(tt_score) < MATE && tt_hit->depth >= depth - 3 && ss().excluded == Move::none()) {
                 int singular_beta  = tt_score - depth;
                 int singular_depth = (depth - 1) / 2;
 
@@ -534,29 +522,22 @@ namespace chepp {
 
             int new_depth = depth + extension;
 
-            auto start = m_statistics.nodes;
-
             do_move(m);
             m_tt->prefetch(ss().position->hash());
-
-            m_statistics.nodes++;
             move_count++;
-
-            if (is_root && depth == 1 && move_count == 1) {
-                ss().best_move = m;
-            }
 
             explored.push_back({m, false, false, 0});
 
-            bool do_full_search = !is_root || move_count > 1;
+            // the first move of a PV node goes straight to the full-window search
+            bool do_full_search = !is_pv || move_count > 1;
 
-            if (!in_check && do_full_search && depth >= 3 && move_count > (2 + 2 * is_pv)) {
+            if (!in_check && do_full_search && depth >= 3 && move_count > (2 + 2 * as_int(is_pv))) {
                 int reduction =
-                    m_cache.lmr.at(is_quiet).at(std::min(depth, MAX_PLY - 1)).at(std::min(move_count, MAX_MOVES - 1));
+                    m_cache.lmr.at(as_int<Usize>(is_quiet)).at(std::min(depth, MAX_PLY - 1)).at(std::min(move_count, MAX_MOVES - 1));
 
-                reduction += !improving;
-                reduction += is_pv;
-                reduction += is_quiet;
+                reduction += as_int(!improving);
+                reduction -= as_int(is_pv);
+                reduction += as_int(is_quiet);
 
                 reduction -= is_quiet ? refutation_move ? 2 : s / 4000 : 0;
 
@@ -567,7 +548,7 @@ namespace chepp {
                 do_full_search = score > alpha && reduction != 1;
 
                 bool deeper = score > best_score + 70 + 12 * (new_depth - reduction);
-                new_depth += deeper;
+                new_depth += as_int(deeper);
             }
 
             if (do_full_search) {
@@ -580,15 +561,9 @@ namespace chepp {
 
             undo_move();
 
-            auto end = m_statistics.nodes;
-
-            if (is_root) {
-                if (!ss().refutation_history->contains(m)) ss().refutation_history->emplace(m, 0);
-                ss().refutation_history->at(m) += end - start;
-            }
-
-            if (m_tm->should_stop() && !is_root) {
-                return 0;
+            if (m_tm->should_stop()) {
+                if (!is_root) return 0;
+                break; // keep the best of the moves fully searched at the root
             }
 
             if (score > best_score) {
@@ -611,14 +586,10 @@ namespace chepp {
                     }
                 }
             }
-
-            if (m_tm->should_stop() && is_root && local_best_move) {
-                break;
-            }
         }
 
         if (move_count == 0) {
-            best_score = ss().excluded ? alpha : in_check ? mated_in(ply()) : 0;
+            best_score = ss().excluded != Move::none() ? alpha : in_check ? mated_in(ply()) : 0;
         }
 
         {
@@ -626,8 +597,8 @@ namespace chepp {
             for (const auto [m, raise, cutoff, s] : explored_quiets) {
                 int bonus = cutoff ? depth * depth : raise ? depth : -depth;
                 ss().history->at(ss().position(), m) << bonus;
-                if (ss().continuation_history) ss().continuation_history->at(ss().position(), m) << bonus;
-                if (ss().prev && ss().prev->continuation_history)
+                if (ss().continuation_history != nullptr) ss().continuation_history->at(ss().position(), m) << bonus;
+                if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
                     ss().prev->continuation_history->at(ss().position(), m) << bonus;
             }
 
@@ -642,7 +613,7 @@ namespace chepp {
         TT::Bound bound = (best_score >= beta)                  ? TT::LOWER
                           : (best_score <= alpha_org || !is_pv) ? TT::UPPER
                                                                 : TT::EXACT;
-        if (!ss().excluded)
+        if (ss().excluded == Move::none() && !m_tm->should_stop())
             m_tt->store(ss().position->hash(),
                         static_cast<uint16_t>(depth),
                         static_cast<int16_t>(TT::store_score(best_score, ply())),
@@ -650,7 +621,7 @@ namespace chepp {
                         local_best_move,
                         static_cast<int16_t>(ss().static_eval));
 
-        if (alpha != alpha_org && !ss().excluded) {
+        if (alpha != alpha_org && ss().excluded == Move::none()) {
             ss().best_move = local_best_move;
         }
 
@@ -659,46 +630,42 @@ namespace chepp {
 
     inline int
     SearchThread::QSearch(int alpha, int beta) {
-        // assert(beta > -INF && beta < INF);
+        m_statistics.nodes++;
+        if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) m_tm->update_time();
 
-        if (m_thread_id == 0 && m_statistics.nodes % 4096 == 0) m_tm->update_time();
+        const bool              is_pv     = beta - alpha > 1;
+        const int               alpha_org = alpha;
+        const bool              in_check  = ss().position->in_check(ss().position->side_to_move());
+        const Positions::Handle pos       = ss().position;
 
-        const bool              is_pv    = beta - alpha > 1;
-        const bool              in_check = ss().position->in_check(ss().position->side_to_move());
-        const Positions::Handle pos      = ss().position;
-
-        if (ply() >= MAX_PLY) return evaluate();
+        // the deepest node must not make a move (the search stack has MAX_PLY nodes)
+        if (ply() >= MAX_PLY - 1) return evaluate();
         if (is_draw()) return 0;
 
-        const int stand_pat = evaluate();
-        ss().static_eval    = stand_pat;
-
-        auto       tt_hit  = m_tt->probe(ss().position->hash());
-        const Move tt_move = tt_hit ? tt_hit->move : Move::none();
-        if (tt_move) tt_hit = causes_draw(tt_move) ? std::nullopt : tt_hit;
-        const int tt_score = tt_hit ? TT::read_score(tt_hit->score, ply()) : 0;
-        if (!is_pv && tt_hit) {
-            assert(tt_score > -INF && tt_score < INF);
-            if (tt_hit->bound == TT::EXACT || (tt_hit->bound == TT::LOWER && tt_score >= alpha) ||
-                (tt_hit->bound == TT::UPPER && tt_score <= beta)) {
+        const auto tt_hit   = m_tt->probe(ss().position->hash());
+        const Move tt_move  = tt_hit.has_value() ? tt_hit->move : Move::none();
+        const int  tt_score = tt_hit.has_value() ? TT::read_score(tt_hit->score, ply()) : 0;
+        if (!is_pv && tt_hit.has_value()) {
+            if (tt_hit->bound == TT::EXACT || (tt_hit->bound == TT::LOWER && tt_score >= beta) ||
+                (tt_hit->bound == TT::UPPER && tt_score <= alpha)) {
                 return tt_score;
             }
         }
 
-        int  best_eval = -INF;
-
+        // in check every evasion is searched and there is no stand pat
+        int stand_pat = -INF;
+        int best_eval = -INF;
         if (!in_check) {
-            if (stand_pat >= beta) return beta;
+            stand_pat = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
+            if (stand_pat >= beta) return stand_pat;
             if (stand_pat > alpha) alpha = stand_pat;
             best_eval = stand_pat;
         }
+        ss().static_eval = in_check ? 0 : stand_pat;
 
-        auto moves  = gen_moves(ss().position());
-        auto filter = [&](const Move move) {
-            if (in_check)
-                return pos->is_legal(move);
-            else
-                return pos->is_tactical(move) && pos->is_legal(move);
+        auto       moves  = pseudo_legal_moves(ss().position());
+        const auto filter = [&](const Move move) {
+            return (in_check || pos->is_tactical(move)) && is_legal(pos(), move);
         };
 
         MoveSelector selector{moves | std::views::filter(filter),
@@ -709,20 +676,18 @@ namespace chepp {
 
         Move best_move  = Move::none();
         int  move_count = 0;
-        int  score      = -INF;
 
         for (const auto [m, s] : selector) {
-            if (s < selector.params().good_capture && move_count > 1) {
+            // skip losing captures once two moves were searched
+            if (!in_check && s < selector.params().good_capture && move_count > 1) {
                 continue;
             }
 
             do_move(m);
             m_tt->prefetch(ss().position->hash());
-
-            m_statistics.nodes++;
             move_count++;
 
-            score = -QSearch(-beta, -alpha);
+            const int score = -QSearch(-beta, -alpha);
 
             undo_move();
 
@@ -733,23 +698,24 @@ namespace chepp {
             if (score > best_eval) {
                 best_eval = score;
                 best_move = m;
-            }
-            if (best_eval > alpha) alpha = best_eval;
-            if (alpha >= beta) break;
-        }
-
-        if (move_count == 0) {
-            if (in_check) {
-                return mated_in(ply());
+                if (score > alpha) {
+                    alpha = score;
+                    if (alpha >= beta) break;
+                }
             }
         }
 
-        assert(best_eval > -INF && best_eval < INF);
-        if (best_move != Move::none() && best_move != Move::null()) {
-            // TT::Bound bound = (best_eval >= beta) ? TT::LOWER : TT::UPPER;
-            //  m_tt->store(make_replacement_policy(), ss().position->hash(), 0, TT::store_score(best_eval, ply()),
-            //  bound, best_move, stand_pat);
+        if (move_count == 0 && in_check) {
+            return mated_in(ply());
         }
+
+        const TT::Bound bound = best_eval >= beta ? TT::LOWER : best_eval > alpha_org ? TT::EXACT : TT::UPPER;
+        m_tt->store(ss().position->hash(),
+                    0,
+                    static_cast<int16_t>(TT::store_score(best_eval, ply())),
+                    bound,
+                    best_move,
+                    static_cast<int16_t>(ss().static_eval));
 
         return best_eval;
     }
@@ -760,7 +726,8 @@ namespace chepp {
         std::vector<std::jthread>                  workers{};
 
         TimeManager m_tm{};
-        TT*         m_tt;
+        TT*         m_tt{};
+        Position    m_root{};
 
         void
         set(const size_t                                numThreads,
@@ -775,19 +742,16 @@ namespace chepp {
             threads.reserve(m_nb_threads);
             workers.clear();
             workers.reserve(m_nb_threads);
-            const TimeManager::InitInfo tm_init{.side         = pos.last().side_to_move(),
-                                                .moves_played = (pos.last().full_move_clock() / 2),
-                                                .static_eval  = 0 /* TODO fix init eval */};
-            m_tm = TimeManager{tm_params, tm_init, tm_constraints};
+            m_tm.configure(tm_params, pos.last().side_to_move(), tm_constraints);
             m_tt = tt;
+            m_root = pos.last();
             for (size_t i = 0; i < m_nb_threads; i++) {
                 threads.emplace_back(std::make_unique<SearchThread>(params, i, &m_tm, tt, pos, network.get()));
             }
         }
 
         std::pair<uint64_t, uint64_t>
-        start(const std::stop_token& st, const std::function<void()>& cb) {
-            (void) st;
+        start(const std::function<void()>& cb) {
             workers.clear();
             m_tt->new_generation();
             m_tm.start();
@@ -811,10 +775,17 @@ namespace chepp {
             workers.clear();
 
             cb();
-            if (bestmove != Move::none()) {
-                fmt::println(stdout, "bestmove {}", bestmove);
-                std::fflush(stdout);
+            // UCI requires a bestmove even when the search found none (stopped early, mate, stalemate)
+            if (bestmove == Move::none()) {
+                const auto legal = legal_moves(m_root);
+                bestmove         = legal.empty() ? Move::none() : legal.front();
             }
+            if (bestmove == Move::none()) {
+                fmt::println(stdout, "bestmove 0000");
+            } else {
+                fmt::println(stdout, "bestmove {}", uci::text(bestmove));
+            }
+            std::fflush(stdout);
 
             return res;
         }
@@ -836,11 +807,6 @@ namespace chepp {
             uint64_t total = 0;
             for (const auto& t : threads) total += t->m_statistics.nodes;
             return total;
-        }
-
-        [[nodiscard]] uint64_t
-        get_total_nps() const {
-            return get_total_nodes() / m_tm.elapsed_ms();
         }
 
         void

@@ -39,10 +39,9 @@ struct Kernels {
     std::array<KernelPtr<Aff2>, buckets> aff2;
 };
 
-[[nodiscard]] tl::expected<Layers, std::string> load_layers(const KernelRegistry& registry,
-                                                            std::span<const U8>   bytes) noexcept;
+[[nodiscard]] Result<Layers> load_layers(const KernelRegistry& registry, std::span<const U8> bytes) noexcept;
 
-[[nodiscard]] tl::expected<Layers, std::string> load_embedded_layers(const KernelRegistry& registry) noexcept;
+[[nodiscard]] Result<Layers> load_embedded_layers(const KernelRegistry& registry) noexcept;
 
 [[nodiscard]] Kernels make_default_kernels(const KernelRegistry& registry, const Layers& layers) noexcept;
 

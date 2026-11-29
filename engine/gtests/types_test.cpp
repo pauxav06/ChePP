@@ -1,141 +1,115 @@
-//
-// Created by paul on 10/13/25.
-//
-
 #include "core.h"
-#include "format.h"
 
 #include <gtest/gtest.h>
 #include <random>
-#include <vector>
-
-using namespace std;
+#include <unordered_map>
 
 namespace chepp {
 
-    template <typename Enum>
-    class EnumStringTest : public ::testing::Test {};
-
-    using MyTypes = ::testing::Types<File, Rank, Square, PieceType, Color, Piece, CastlingType>;
-
-    TYPED_TEST_SUITE(EnumStringTest, MyTypes);
-
-    TYPED_TEST(EnumStringTest, RoundtripConversion) {
-        for (auto e : TypeParam::all()) {
-            std::string s    = fmt::format("{}", e);
-            auto        back = TypeParam::from_string(s);
-            EXPECT_TRUE(back.has_value()) << "Empty optional for valid enum member: " << s;
-            EXPECT_EQ(*back, e) << "Forward and back do not match: " << s << " -> " << fmt::format("{}", *back);
+    template <typename E>
+    void
+    expect_notation_roundtrip(const EnumRange<E> range) {
+        for (const E e : range) {
+            const std::string s    = uci::to_string(e);
+            const auto        back = uci::parse<E>(s);
+            ASSERT_TRUE(back.has_value()) << "cannot parse " << s;
+            EXPECT_EQ(*back, e) << s;
         }
     }
 
+    TEST(UciNotation, EnumRoundtrip) {
+        expect_notation_roundtrip(FILES);
+        expect_notation_roundtrip(RANKS);
+        expect_notation_roundtrip(SQUARES);
+        expect_notation_roundtrip(PIECE_TYPES);
+        expect_notation_roundtrip(COLORS);
+        expect_notation_roundtrip(PIECES);
+    }
+
     std::string
-    random_string(const size_t length) {
-        const std::string chars = "abcdefghijklmnopqrstuvwxyz"
-                                  "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                  "0123456789";
-
-        thread_local std::random_device rd;
-        thread_local std::mt19937       gen(rd());
-        std::uniform_int_distribution<> dis(0, chars.size() - 1);
-
-        std::string result;
-        result.reserve(length);
+    random_string(std::mt19937& gen, const size_t length) {
+        static constexpr std::string_view chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+        std::uniform_int_distribution<size_t> dis(0, chars.size() - 1);
+        std::string                           result;
         for (size_t i = 0; i < length; ++i) {
             result += chars[dis(gen)];
         }
         return result;
     }
 
-    TYPED_TEST(EnumStringTest, InjectiveAndOptionalIfInvalid) {
-        std::unordered_map<std::string, TypeParam> map;
-        const size_t                               max_length = []() {
-            size_t ret = 0;
-            for (const TypeParam e : TypeParam::all()) {
-                ret = std::max(ret, fmt::format("{}", e).size());
-            }
-            return ret;
-        }();
-
-        thread_local std::random_device rd;
-        thread_local std::mt19937       gen(rd());
-        std::uniform_int_distribution<> dis(0, max_length + 1);
-
-        constexpr size_t iter = 10000;
-
-        for (size_t i = 0; i < iter; i++) {
-            const std::string                          str    = random_string(dis(gen));
-            const tl::expected<TypeParam, std::string> e      = TypeParam::from_string(str);
-            const bool                                 in_map = map.contains(str);
-            if (e.has_value()) {
-                if (in_map) {
-                    EXPECT_TRUE(e.has_value());
-                    EXPECT_EQ(map.at(str), e);
-                }
-                map.insert_or_assign(str, *e);
-            } else {
-                EXPECT_FALSE(in_map);
+    template <typename E>
+    void
+    expect_parse_injective(const Usize max_valid) {
+        std::mt19937                         gen{42};
+        std::uniform_int_distribution<Usize> len(0, 3);
+        std::unordered_map<std::string, E>   parsed;
+        for (int i = 0; i < 10000; ++i) {
+            const std::string s = random_string(gen, len(gen));
+            if (const auto e = uci::parse<E>(s)) {
+                EXPECT_EQ(uci::to_string(*e), s);
+                parsed.insert_or_assign(s, *e);
             }
         }
-        EXPECT_LE(map.size(), TypeParam::total()) << "More enums parsed than valid options";
+        EXPECT_LE(parsed.size(), max_valid);
     }
 
-    TEST(EnumBaseTest, FileRankSquareConversions) {
-        for (const File f : File::all()) {
-            for (const Rank r : Rank::all()) {
-                Square sq{f, r};
-                EXPECT_EQ(sq.file(), f);
-                EXPECT_EQ(sq.rank(), r);
-                EXPECT_EQ(fmt::format("{}", sq), fmt::format("{}{}", f, r));
-                EXPECT_EQ(sq.flipped_vertically().rank(), r);
-                EXPECT_EQ(sq.flipped_vertically().file() + sq.file(), FILE_H);
-                EXPECT_EQ(sq.flipped_horizontally().file(), f);
-                EXPECT_EQ(sq.flipped_horizontally().rank() + sq.rank(), RANK_8);
+    TEST(UciNotation, ParseIsInjective) {
+        expect_parse_injective<File>(N_FILES + 1);
+        expect_parse_injective<Rank>(N_RANKS + 1);
+        expect_parse_injective<Square>(N_SQUARES + 1);
+        expect_parse_injective<PieceType>(N_PIECE_TYPES + 1);
+        expect_parse_injective<Color>(N_COLORS + 1);
+        expect_parse_injective<Piece>(N_PIECES + 1);
+    }
+
+    TEST(Square, FileRankConversions) {
+        for (const File f : FILES) {
+            for (const Rank r : RANKS) {
+                const Square sq = make_square(f, r);
+                EXPECT_EQ(file_of(sq), f);
+                EXPECT_EQ(rank_of(sq), r);
+                EXPECT_EQ(uci::to_string(sq), uci::to_string(f) + uci::to_string(r));
+                EXPECT_EQ(rank_of(flip_file(sq)), r);
+                EXPECT_EQ(idx(file_of(flip_file(sq))) + idx(f), idx(FILE_H));
+                EXPECT_EQ(file_of(flip_rank(sq)), f);
+                EXPECT_EQ(idx(rank_of(flip_rank(sq))) + idx(r), idx(RANK_8));
             }
         }
     }
 
-    TEST(EnumArrayTest, SingleEnumFillPred) {
-        EnumArray<int, File> arr{};
-        arr.fill_pred([](File f) { return static_cast<int>(f.index()); });
-        EXPECT_EQ(arr[FILE_A], 0);
-        EXPECT_EQ(arr[FILE_C], 2);
+    TEST(Square, Increment) {
+        Square sq = A1;
+        ++sq;
+        EXPECT_EQ(sq, B1);
+        --sq;
+        EXPECT_EQ(sq, A1);
+        EXPECT_EQ(A1 + NORTH, A2);
+        EXPECT_EQ(H8 - NORTH_EAST, G7);
     }
 
-    TEST(EnumArrayTest, MultiEnumFillPred) {
-        EnumArray<int, File, Rank> arr{};
-        arr.fill_pred([](const File f, const Rank r) { return static_cast<int>(f.index() * 10 + r.index()); });
-        EXPECT_EQ(arr[FILE_B][RANK_3], 1 * 10 + 2);
-    }
-
-    TEST(PieceTest, PieceTypeAndValues) {
-        for (const Piece pc : Piece::all()) {
-            const auto back = Piece{pc.color(), pc.type()};
-            EXPECT_EQ(pc, back);
+    TEST(Piece, MakeAndSplit) {
+        for (const Piece pc : PIECES) {
+            EXPECT_EQ(make_piece(color_of(pc), type_of(pc)), pc);
         }
+        EXPECT_EQ(type_of(NO_PIECE), NO_PIECE_TYPE);
+        EXPECT_EQ(piece_value(B_ROOK), piece_value(ROOK));
     }
 
-    TEST(ColorTest, Opposite) {
+    TEST(Color, Opposite) {
         EXPECT_EQ(~WHITE, BLACK);
         EXPECT_EQ(~(~BLACK), BLACK);
-        // EXPECT_EQ(~NO_COLOR, NO_COLOR);
     }
 
-    TEST(CastlingTest, KingAndRookMoves) {
-        auto [kfrom, kto] = WHITE_KINGSIDE.king_move();
-        auto [rfrom, rto] = WHITE_KINGSIDE.rook_move();
-        EXPECT_EQ(fmt::format("{}", kfrom), "e1");
-        EXPECT_EQ(fmt::format("{}", kto), "g1");
-        EXPECT_EQ(fmt::format("{}", rfrom), "h1");
-        EXPECT_EQ(fmt::format("{}", rto), "f1");
-    }
-
-    TEST(CastlingRightsTest, LostFromMove) {
-        CastlingRights cr = CastlingRights::all();
-        Move           rookMove{H1, F1};
-        CastlingRights lost = cr.lost_from_move(rookMove);
-        EXPECT_TRUE(lost.has(WHITE_KINGSIDE));
-        EXPECT_FALSE(lost.has(WHITE_QUEENSIDE));
+    TEST(Castling, KingAndRookMoves) {
+        const auto [kfrom, kto] = king_move(WHITE_KINGSIDE);
+        const auto [rfrom, rto] = rook_move(WHITE_KINGSIDE);
+        EXPECT_EQ(kfrom, E1);
+        EXPECT_EQ(kto, G1);
+        EXPECT_EQ(rfrom, H1);
+        EXPECT_EQ(rto, F1);
+        for (const CastlingType ct : CASTLING_TYPES) {
+            EXPECT_EQ(make_castling_type(color_of(ct), side_of(ct)), ct);
+        }
     }
 
     TEST(BitHelpersTest, PopcountAndLSBMSB) {
@@ -156,94 +130,143 @@ namespace chepp {
     }
 
     TEST(MoveTest, BasicEncodeDecode) {
-        Move m{E2, E4};
-        EXPECT_EQ(fmt::format("{}", m.from_sq()), "e2");
-        EXPECT_EQ(fmt::format("{}", m.to_sq()), "e4");
-        EXPECT_EQ(fmt::format("{}", m), "e2e4");
+        const Move m{E2, E4};
+        EXPECT_EQ(m.from_sq(), E2);
+        EXPECT_EQ(m.to_sq(), E4);
+        EXPECT_EQ(uci::to_string(m), "e2e4");
         EXPECT_EQ(m.type_of(), NORMAL);
     }
 
     TEST(MoveTest, PromotionAndPromotionType) {
-        Move pm = Move::make<PROMOTION>(E7, E8, QUEEN);
+        const Move pm = Move::make<PROMOTION>(E7, E8, QUEEN);
         EXPECT_EQ(pm.type_of(), PROMOTION);
         EXPECT_EQ(pm.promotion_type(), QUEEN);
-        EXPECT_EQ(fmt::format("{}", pm), "e7e8q");
-        Move pm1 = Move::make<PROMOTION>(F2, F1, KNIGHT);
+        EXPECT_EQ(uci::to_string(pm), "e7e8q");
+        const Move pm1 = Move::make<PROMOTION>(F2, F1, KNIGHT);
         EXPECT_EQ(pm1.type_of(), PROMOTION);
         EXPECT_EQ(pm1.promotion_type(), KNIGHT);
-        EXPECT_EQ(fmt::format("{}", pm1), "f2f1n");
+        EXPECT_EQ(uci::to_string(pm1), "f2f1n");
     }
 
     TEST(MoveTest, CastlingEncoding) {
-        Move cm = Move::make<CASTLING>(E1, G1, WHITE_KINGSIDE);
+        const Move cm = Move::make<CASTLING>(E1, G1, WHITE_KINGSIDE);
         EXPECT_EQ(cm.type_of(), CASTLING);
         EXPECT_EQ(cm.castling_type(), WHITE_KINGSIDE);
+        EXPECT_EQ(uci::to_string(cm), "e1g1");
     }
 
     TEST(MoveFromUciTest, NormalPawnMove) {
-        EnumArray<Piece, Square> pieces{};
-        pieces.fill(NO_PIECE);
-        pieces[E2] = W_PAWN;
-        Move::UCICtx info{pieces, NO_SQUARE, CastlingRights::none()};
-        auto         mv = Move::from_uci("e2e4", info);
+        auto pieces    = filled<Piece, N_SQUARES>(NO_PIECE);
+        pieces[idx(E2)] = W_PAWN;
+        const auto mv  = uci::parse<Move>("e2e4", uci::MoveContext{pieces, NO_SQUARE, CastlingRights::none()});
         ASSERT_TRUE(mv.has_value());
-        EXPECT_EQ(fmt::format("{}", mv->from_sq()), "e2");
-        EXPECT_EQ(fmt::format("{}", mv->to_sq()), "e4");
+        EXPECT_EQ(mv->from_sq(), E2);
+        EXPECT_EQ(mv->to_sq(), E4);
+        EXPECT_EQ(mv->type_of(), NORMAL);
     }
 
     TEST(MoveFromUciTest, EnPassant) {
-        EnumArray<Piece, Square> pieces{};
-        pieces.fill(NO_PIECE);
-        pieces[E5] = W_PAWN;
-        Move::UCICtx info{pieces, D6, CastlingRights::none()};
-        auto         mv = Move::from_uci("e5d6", info);
+        auto pieces    = filled<Piece, N_SQUARES>(NO_PIECE);
+        pieces[idx(E5)] = W_PAWN;
+        const auto mv  = uci::parse<Move>("e5d6", uci::MoveContext{pieces, D6, CastlingRights::none()});
         ASSERT_TRUE(mv.has_value());
         EXPECT_EQ(mv->type_of(), EN_PASSANT);
 
-        Move::UCICtx info1{pieces, NO_SQUARE, CastlingRights::none()};
-        auto         mv1 = Move::from_uci("e5d6", info1);
+        const auto mv1 = uci::parse<Move>("e5d6", uci::MoveContext{pieces, NO_SQUARE, CastlingRights::none()});
         ASSERT_TRUE(mv1.has_value());
         EXPECT_EQ(mv1->type_of(), NORMAL);
     }
 
     TEST(MoveFromUciTest, Castling) {
-        EnumArray<Piece, Square> pieces{};
-        pieces.fill(NO_PIECE);
-        pieces[E1] = W_KING;
-        pieces[H1] = W_ROOK;
+        auto pieces    = filled<Piece, N_SQUARES>(NO_PIECE);
+        pieces[idx(E1)] = W_KING;
+        pieces[idx(H1)] = W_ROOK;
         CastlingRights cr{WHITE_KINGSIDE};
-        Move::UCICtx   info{pieces, NO_SQUARE, cr};
-        auto           mv = Move::from_uci("e1g1", info);
+        const auto     mv = uci::parse<Move>("e1g1", uci::MoveContext{pieces, NO_SQUARE, cr});
         ASSERT_TRUE(mv.has_value());
         EXPECT_EQ(mv->type_of(), CASTLING);
         EXPECT_EQ(mv->castling_type(), WHITE_KINGSIDE);
 
         cr.remove(CastlingRights::all());
 
-        Move::UCICtx info1{pieces, NO_SQUARE, cr};
-        auto         mv1 = Move::from_uci("e1g1", info1);
+        const auto mv1 = uci::parse<Move>("e1g1", uci::MoveContext{pieces, NO_SQUARE, cr});
         ASSERT_TRUE(mv1.has_value());
         EXPECT_EQ(mv1->type_of(), NORMAL);
     }
 
-    TEST(CastlingRights, RoundtripAndInvalid) {
-        EXPECT_EQ(fmt::format("{}", CASTLING_NONE), std::string("-"));
-        EXPECT_EQ(fmt::format("{}", CASTLING_K), std::string("K"));
-        EXPECT_EQ(fmt::format("{}", CASTLING_Q), std::string("Q"));
-        EXPECT_EQ(fmt::format("{}", CASTLING_KQ), std::string("KQ"));
-        EXPECT_EQ(fmt::format("{}", CASTLING_kq), std::string("kq"));
-        EXPECT_EQ(fmt::format("{}", CASTLING_KQkq), std::string("KQkq"));
+    TEST(MoveFromUciTest, Invalid) {
+        const auto pieces = filled<Piece, N_SQUARES>(NO_PIECE);
+        for (const auto* s : {"", "e2", "e2e9", "i2e4", "e7e8x", "e2e4qq"}) {
+            const auto res = uci::parse<Move>(s, uci::MoveContext{pieces, NO_SQUARE, CastlingRights::none()});
+            ASSERT_FALSE(res.has_value()) << s;
+            EXPECT_EQ(res.error().code, Errc::InvalidMove) << s;
+        }
+    }
 
-        auto opt = CastlingRights::from_string("KQ");
+    TEST(FenTest, Roundtrip) {
+        for (const auto* s : {start_fen,
+                              "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                              "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+                              "8/8/8/4k3/8/8/3QK3/8 w - - 12 40"}) {
+            const auto fen = uci::parse<Fen>(s);
+            ASSERT_TRUE(fen.has_value()) << s << ": " << fmt::to_string(fen.error());
+            EXPECT_EQ(uci::to_string(*fen), s);
+        }
+    }
+
+    TEST(FenTest, Invalid) {
+        for (const auto* s : {"",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP w KQkq - 0 1",
+                              "rnbqkbnr/ppppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                              "rnbqkbnr/pppppppp/9/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkx - 0 1",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e9 0 1",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 0",
+                              "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - x 1"}) {
+            const auto res = uci::parse<Fen>(s);
+            ASSERT_FALSE(res.has_value()) << s;
+            EXPECT_EQ(res.error().code, Errc::InvalidFen) << s;
+        }
+    }
+
+    TEST(FenTest, ErrorNamesTheBadField) {
+        const auto res = uci::parse<Fen>("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkx - 0 1");
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().code, Errc::InvalidFen);
+        EXPECT_EQ(fmt::to_string(res.error()), "invalid fen: invalid castling rights: 'KQkx'");
+    }
+
+    TEST(PositionsTest, SetFenRejectsIllegalMove) {
+        Positions         positions{};
+        std::vector<Move> moves{Move::make<NORMAL>(E2, E4), Move::make<NORMAL>(E2, E5)};
+        const auto        res = positions.set_fen<true>(start_fen, moves);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().code, Errc::IllegalMove);
+        EXPECT_EQ(fmt::to_string(res.error()), "illegal move: moves[1] = e2e5");
+    }
+
+    TEST(CastlingRights, RoundtripAndInvalid) {
+        EXPECT_EQ(uci::to_string(CASTLING_NONE), "-");
+        EXPECT_EQ(uci::to_string(CASTLING_K), "K");
+        EXPECT_EQ(uci::to_string(CASTLING_Q), "Q");
+        EXPECT_EQ(uci::to_string(CASTLING_KQ), "KQ");
+        EXPECT_EQ(uci::to_string(CASTLING_kq), "kq");
+        EXPECT_EQ(uci::to_string(CASTLING_KQkq), "KQkq");
+
+        auto opt = uci::parse<CastlingRights>("KQ");
         ASSERT_TRUE(opt.has_value());
         EXPECT_EQ(opt->mask(), CASTLING_KQ.mask());
 
-        auto opt2 = CastlingRights::from_string("KQkq");
+        auto opt2 = uci::parse<CastlingRights>("KQkq");
         ASSERT_TRUE(opt2.has_value());
         EXPECT_EQ(opt2->mask(), CASTLING_KQkq.mask());
 
-        auto opt_bad = CastlingRights::from_string("invalid");
-        EXPECT_FALSE(opt_bad.has_value());
+        const auto bad = uci::parse<CastlingRights>("invalid");
+        ASSERT_FALSE(bad.has_value());
+        EXPECT_EQ(bad.error().code, Errc::InvalidCastlingRights);
+        EXPECT_EQ(fmt::to_string(bad.error()), "invalid castling rights: 'invalid'");
     }
 
     TEST(CastlingRights, AddThenRemove) {
@@ -253,16 +276,16 @@ namespace chepp {
         cr.add(WHITE_KINGSIDE);
         EXPECT_TRUE(cr.has(WHITE_KINGSIDE));
         EXPECT_FALSE(cr.has(WHITE_QUEENSIDE));
-        EXPECT_EQ(fmt::format("{}", cr), std::string("K"));
+        EXPECT_EQ(uci::to_string(cr), "K");
 
         cr.add(WHITE_QUEENSIDE);
         EXPECT_TRUE(cr.has(WHITE_QUEENSIDE));
-        EXPECT_EQ(fmt::format("{}", cr), std::string("KQ"));
+        EXPECT_EQ(uci::to_string(cr), "KQ");
 
         cr.remove(WHITE_KINGSIDE);
         EXPECT_FALSE(cr.has(WHITE_KINGSIDE));
         EXPECT_TRUE(cr.has(WHITE_QUEENSIDE));
-        EXPECT_EQ(fmt::format("{}", cr), std::string("Q"));
+        EXPECT_EQ(uci::to_string(cr), "Q");
     }
 
     TEST(CastlingRights, RemoveOtherAndKeep) {
@@ -283,15 +306,15 @@ namespace chepp {
     }
 
     TEST(CastlingRights, IntConstructorBounds) {
-        CastlingRights big(static_cast<int>(0xFFFF));
+        const CastlingRights big(static_cast<int>(0xFFFF));
         EXPECT_EQ(big.mask(), CASTLING_KQkq.mask());
 
-        CastlingRights small(3);
+        const CastlingRights small(3);
         EXPECT_EQ(small.mask(), CASTLING_KQ.mask());
     }
 
     TEST(CastlingRights, Queries) {
-        CastlingRights cr{WHITE_KINGSIDE, BLACK_QUEENSIDE};
+        const CastlingRights cr{WHITE_KINGSIDE, BLACK_QUEENSIDE};
         EXPECT_TRUE(cr.has_any());
         EXPECT_TRUE(cr.has(WHITE_KINGSIDE));
         EXPECT_TRUE(cr.has(BLACK_QUEENSIDE));
@@ -301,23 +324,20 @@ namespace chepp {
     }
 
     TEST(CastlingRights, KingAndRookMovesRemoveCorrectRights) {
-        CastlingRights full = CastlingRights::all();
+        const CastlingRights full = CastlingRights::all();
         EXPECT_EQ(full.mask(), CASTLING_KQkq.mask());
 
-        Move           mk   = Move::make<NORMAL>(E1, G1);
-        CastlingRights lost = full.lost_from_move(mk);
+        const Move           mk   = Move::make<NORMAL>(E1, G1);
+        const CastlingRights lost = full.lost_from_move(mk);
         EXPECT_EQ(lost.mask(), CASTLING_KQ.mask());
 
-        CastlingRights onlyK = CASTLING_K;
-        CastlingRights lost2 = onlyK.lost_from_move(mk);
+        const CastlingRights lost2 = CASTLING_K.lost_from_move(mk);
         EXPECT_EQ(lost2.mask(), CASTLING_K.mask());
 
-        Move           rook_h1 = Move::make<NORMAL>(H1, F1);
-        CastlingRights lost3   = CASTLING_KQkq.lost_from_move(rook_h1);
+        const CastlingRights lost3 = CASTLING_KQkq.lost_from_move(Move::make<NORMAL>(H1, F1));
         EXPECT_EQ(lost3.mask(), CASTLING_K.mask());
 
-        Move           rook_a8 = Move::make<NORMAL>(A8, B8);
-        CastlingRights lost4   = CASTLING_KQkq.lost_from_move(rook_a8);
+        const CastlingRights lost4 = CASTLING_KQkq.lost_from_move(Move::make<NORMAL>(A8, B8));
         EXPECT_EQ(lost4.mask(), CASTLING_q.mask());
     }
 } // namespace chepp

@@ -21,7 +21,7 @@ set (CORE_SOURCES
     zobrist_tests.cpp
     types_test.cpp
 )
-add_executable(ChePP_core_tests ${CORE_SOURCES})
+add_executable(ChePP_core_tests ${CORE_SOURCES} core_environment.cpp)
 
 target_link_libraries(ChePP_core_tests PRIVATE GTest::gtest GTest::gtest_main ChePP_core
         options compat target warnings optimization noexcept)
@@ -38,7 +38,7 @@ set(NNUE_LAYER_TESTS
 
 foreach (TESTFILE IN LISTS NNUE_LAYER_TESTS)
     get_filename_component(TESTNAME ${TESTFILE} NAME_WE)
-    add_executable(${TESTNAME} ${TESTFILE})
+    add_executable(${TESTNAME} ${TESTFILE} core_environment.cpp)
     target_link_libraries(${TESTNAME} PRIVATE
             GTest::gtest GTest::gtest_main ChePP_core ChePP_nnue hwy
             options compat warnings optimization noexcept)
@@ -46,7 +46,7 @@ foreach (TESTFILE IN LISTS NNUE_LAYER_TESTS)
     gtest_discover_tests(${TESTNAME})
 endforeach ()
 
-add_executable(nnue_test nnue_test.cpp)
+add_executable(nnue_test nnue_test.cpp core_environment.cpp)
 target_link_libraries(nnue_test PRIVATE
         GTest::gtest GTest::gtest_main ChePP_core ChePP_nnue
         options compat warnings optimization noexcept)

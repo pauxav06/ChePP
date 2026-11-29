@@ -1,7 +1,7 @@
 include(ExternalProject)
 
 if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(dump_magics dump_magics.cpp bitboard.cpp)
+    add_executable(dump_magics dump_magics.cpp)
     target_link_libraries(dump_magics PRIVATE options warnings optimization target compat argparse)
     target_include_directories(dump_magics PRIVATE ${hedley_SOURCE_DIR})
     export(TARGETS dump_magics FILE ${CMAKE_BINARY_DIR}/DumpMagicsConfig.cmake)
@@ -28,7 +28,7 @@ function(generate_magics)
     set(${DUMP_BIN} ${BIN} PARENT_SCOPE)
 endfunction()
 
-add_library(ChePP_core STATIC bitboard.cpp tb.cpp movegen.cpp)
+add_library(ChePP_core STATIC attacks.cpp display.cpp movegen.cpp position.cpp positions.cpp rules.cpp see.cpp tb.cpp)
 
 set(GEN_DIR       ${CMAKE_CURRENT_BINARY_DIR})
 set(ASSETS lines from_to magic_rooks_pext magic_bishops_pext magic_rooks magic_bishops)

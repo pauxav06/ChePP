@@ -307,12 +307,13 @@ namespace chepp {
 
     class UCIEngine {
 
-        enum State {
+        enum class State {
             Waiting,
             Searching,
             Pondering,
             Terminated,
         };
+        using enum State;
 
         struct Parameters {
             int                      hash_size{};
@@ -327,15 +328,35 @@ namespace chepp {
         Positions              m_pos{};
         SearchThreadHandler    m_thread_handler{};
         EngineParameterHandler m_param_handler{};
-        TT                     m_tt{}; // lifetime for the whole life of the engine, TODO should be shared ptr
-        nnue::NetworkHandle    m_handle{};
-        std::jthread           m_worker; // destroy thread first calls join and waits before destroying TT
+        TT                                   m_tt{}; // lifetime for the whole life of the engine
+        std::unique_ptr<nnue::NetworkHandle> m_network;
+        std::jthread m_worker; // destroy thread first calls join and waits before destroying TT
 
       public:
-        explicit UCIEngine(const bool enable_tuning = false) {
+        struct Options {
+            bool enable_tuning{false}; // expose search parameters as UCI options
+        };
+
+        // Allocates the transposition table and sets up the start position.
+        [[nodiscard]] static Result<std::unique_ptr<UCIEngine>>
+        create(std::unique_ptr<nnue::NetworkHandle> network, const Options options) {
+            std::unique_ptr<UCIEngine> engine{new UCIEngine(std::move(network), options)};
+            engine->m_tt.resize(static_cast<size_t>(engine->m_params.hash_size));
+            if (auto ok = engine->m_pos.set_fen<true>(start_fen); !ok) {
+                return tl::unexpected{std::move(ok.error())};
+            }
+            return engine;
+        }
+
+        UCIEngine(const UCIEngine&)            = delete;
+        UCIEngine& operator=(const UCIEngine&) = delete;
+
+      private:
+        UCIEngine(std::unique_ptr<nnue::NetworkHandle> network, const Options options)
+            : m_network(std::move(network)) {
+            const bool enable_tuning = options.enable_tuning;
             m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 64, 8192, [this] {
-                m_tt.reset();
-                m_tt.init(m_params.hash_size);
+                m_tt.resize(static_cast<size_t>(m_params.hash_size));
                 fmt::println(stdout, "info string Hash {}", m_params.hash_size);
                 return true;
             });
@@ -356,22 +377,19 @@ namespace chepp {
                 return true;
             });
             m_param_handler.add<EngineParamButton>("Tune", [this] {
-                return m_handle.tune_sync();
+                return m_network->tune_sync();
             });
             m_param_handler.add<EngineParamButton>("Tune Async", [this] {
-                return m_handle.tune();
+                return m_network->tune();
             });
             if (enable_tuning) // to tune magic values
             {
                 m_param_handler.add<EngineParamSpin>(
                     "AspWin min depth", m_params.tunables.aspiration_window_activation_depth, 7, 1, 10);
             }
-            m_tt.init(m_params.hash_size);
-            if (auto err = m_pos.set_fen<true>(start_fen); !err) {
-                fmt::println(stderr, "Failed to set start fen: {}", err.error());
-                std::abort();
-            }
         }
+
+      public:
 
         void
         uci() const {
@@ -397,17 +415,20 @@ namespace chepp {
             m_pos.set_fen(start_fen);
         }
 
-        static tl::expected<std::vector<Move>, std::string>
+        static Result<std::vector<Move>>
         parse_moves(std::istringstream& iss, Position& movegen) {
             std::string       token;
             std::vector<Move> moves{};
             while (iss >> token) {
-                auto move = Move::from_uci(token,
-                                           {.pieces          = movegen.pieces(),
-                                            .ep_square       = movegen.ep_square(),
-                                            .castling_rights = movegen.castling_rights()});
-                if (!move || !movegen.is_valid(*move)) {
-                    return tl::unexpected(fmt::format("invalid move {}", token));
+                auto move = uci::parse<Move>(token,
+                                             uci::MoveContext{.pieces          = movegen.pieces(),
+                                                              .ep_square       = movegen.ep_square(),
+                                                              .castling_rights = movegen.castling_rights()});
+                if (!move.has_value()) {
+                    return tl::unexpected(move.error());
+                }
+                if (!is_legal_move(movegen, *move)) {
+                    return fail(Errc::IllegalMove, token);
                 }
                 moves.push_back(*move);
                 movegen.do_move(*move);
@@ -436,20 +457,20 @@ namespace chepp {
             } else if (type == "fen") {
                 std::string part;
                 for (int i = 0; i < 6 && iss >> part; ++i) {
-                    if (i) fen += " ";
+                    if (i > 0) fen += " ";
                     fen += part;
                 }
             }
-            auto movegen{Fen::from_string(fen).transform(&Position::from_fen)};
+            auto movegen{uci::parse<Fen>(fen).and_then(&Position::from_fen)};
 
-            if (!movegen) {
-                fmt::println(stderr, "error: invalid fen: {}", movegen.error());
+            if (!movegen.has_value()) {
+                fmt::println(stderr, "error: {}", movegen.error());
                 return;
             }
             if (iss >> token && token == "moves") {
                 auto err = parse_moves(iss, *movegen);
-                if (!err) {
-                    fmt::println(stderr, "error: invalid fen: {}", err.error());
+                if (!err.has_value()) {
+                    fmt::println(stderr, "error: {}", err.error());
                     return;
                 }
                 moves = *err;
@@ -457,7 +478,7 @@ namespace chepp {
 
             Positions temp{};
             if (auto err = temp.set_fen<true>(fen, moves); !err) {
-                fmt::println(stderr, "error: invalid fen: {}", err.error());
+                fmt::println(stderr, "error: {}", err.error());
                 return;
             }
             m_pos = temp;
@@ -473,13 +494,13 @@ namespace chepp {
 
             while (iss >> token) {
                 if (token == "wtime")
-                    iss >> constraints.time[WHITE];
+                    iss >> constraints.time[idx(WHITE)];
                 else if (token == "btime")
-                    iss >> constraints.time[BLACK];
+                    iss >> constraints.time[idx(BLACK)];
                 else if (token == "winc")
-                    iss >> constraints.inc[WHITE];
+                    iss >> constraints.inc[idx(WHITE)];
                 else if (token == "binc")
-                    iss >> constraints.inc[BLACK];
+                    iss >> constraints.inc[idx(BLACK)];
                 else if (token == "movestogo")
                     iss >> constraints.moves_to_go;
                 else if (token == "depth") {
@@ -491,9 +512,9 @@ namespace chepp {
 
             m_state = Searching;
             m_thread_handler.set(
-                m_params.threads, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, m_handle);
-            m_worker = std::jthread([&](const std::stop_token& st) {
-                m_thread_handler.start(st, [&] {
+                m_params.threads, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, *m_network);
+            m_worker = std::jthread([&] {
+                m_thread_handler.start([&] {
                     m_state = Waiting;
                 });
             });
@@ -503,16 +524,16 @@ namespace chepp {
         void
         eval() const {
             using namespace chepp::nnue;
-            fmt::println(stdout, "{}", m_pos.last().to_string());
-            auto network = m_handle.get();
+            fmt::println(stdout, "{}", to_diagram(m_pos.last()));
+            auto network = m_network->get();
             network->init(m_pos.last());
-            fmt::println(stdout, "Evaluation for {} (cp):", m_pos.last().side_to_move());
+            fmt::println(stdout, "Evaluation for {} (cp):", uci::text(m_pos.last().side_to_move()));
             network->dbg_uci(m_pos.last().side_to_move());
         }
 
         void
         print_nnue() const {
-            m_handle.print();
+            m_network->print();
         }
 
         void
@@ -523,7 +544,7 @@ namespace chepp {
             auto                 err = pos.set_fen(start_fen);
             chepp::nnue::Accumulators   accum{pos.last()};
             for (int i = 0; i < n_positions; i++) {
-                auto moves = gen_legal(pos.last());
+                auto moves = legal_moves(pos.last());
                 pos.do_move(moves[0]);
                 accum.do_move(pos[pos.ply() - 1], pos.last());
             }
@@ -566,10 +587,10 @@ namespace chepp {
             ucinewgame();
             TimeManager::UCIConstraints constraints;
             constraints.depth = 10;
-            m_thread_handler.set(m_params.threads, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, m_handle);
-            auto [nps, time] = m_thread_handler.start(std::stop_token{}, [] {} );
+            m_thread_handler.set(m_params.threads, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, *m_network);
+            auto [nps, time] = m_thread_handler.start([] {});
             fmt::println(stdout, "Nodes searched: {}", nps);
-            fmt::println(stdout, "Nodes/second: {}", nps / time * 1000);
+            fmt::println(stdout, "Nodes/second: {}", nps * 1000 / std::max<uint64_t>(time, 1));
         }
 
         void
@@ -596,7 +617,7 @@ namespace chepp {
             } else if (line == "bench") {
                 bench();
             } else if (line == "print") {
-                fmt::println(stdout, "{}", m_pos.last().to_string());
+                fmt::println(stdout, "{}", to_diagram(m_pos.last()));
             } else if (line == "print-nnue") {
                 print_nnue();
             } else if (line == "stop") {

@@ -65,7 +65,7 @@ class RuntimeValue {
     static bool equal(const std::any& lhs, const std::any& rhs) noexcept {
         const T* t_lhs = std::any_cast<T>(&lhs);
         const T* t_rhs = std::any_cast<T>(&rhs);
-        return t_lhs && t_rhs && (*t_lhs == *t_rhs);
+        return t_lhs != nullptr && t_rhs != nullptr && *t_lhs == *t_rhs;
     }
 };
 

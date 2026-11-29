@@ -38,7 +38,7 @@ class KernelRegistry {
     [[nodiscard]] LayerPtr<Op> make_layer() const noexcept {
         std::scoped_lock lock{m_mtx};
         const auto*      e = find<Op>();
-        return e ? e->make_layer() : nullptr;
+        return e != nullptr ? e->make_layer() : nullptr;
     }
 
     template <typename Op, typename Cfg>
@@ -48,11 +48,11 @@ class KernelRegistry {
         KernelFactory<Op>  factory{};
         {
             std::scoped_lock lock{m_mtx};
-            if (const auto* e = find<Op>()) {
+            if (const auto* e = find<Op>(); e != nullptr) {
                 factory = e->find(target, key);
             }
         }
-        return factory ? KernelPtr<Op>{factory(layer)} : nullptr;
+        return factory != nullptr ? KernelPtr<Op>{factory(layer)} : nullptr;
     }
 
     template <typename Op>
@@ -60,17 +60,17 @@ class KernelRegistry {
         KernelFactory<Op> factory{};
         {
             std::scoped_lock lock{m_mtx};
-            if (const auto* e = find<Op>()) {
+            if (const auto* e = find<Op>(); e != nullptr) {
                 const auto target = dispatch_target();
-                if (e->default_config) {
+                if (e->default_config.has_value()) {
                     factory = e->find(target, *e->default_config);
                 }
-                if (!factory) {
+                if (factory == nullptr) {
                     factory = e->find(target, RuntimeValue{scalar_config});
                 }
             }
         }
-        return factory ? KernelPtr<Op>{factory(layer)} : nullptr;
+        return factory != nullptr ? KernelPtr<Op>{factory(layer)} : nullptr;
     }
 
     template <typename Op>
@@ -98,11 +98,11 @@ class KernelRegistry {
         BenchmarkFn<Op> bench{};
         {
             std::scoped_lock lock{m_mtx};
-            if (const auto* e = find<Op>()) {
+            if (const auto* e = find<Op>(); e != nullptr) {
                 bench = e->benchmark;
             }
         }
-        if (!bench) {
+        if (bench == nullptr) {
             return nullptr;
         }
         KernelPtr<Op> best{};
@@ -162,7 +162,7 @@ class KernelRegistry {
     [[nodiscard]] std::vector<KernelFactory<Op>> factories(const HwyTarget targets) const noexcept {
         std::scoped_lock               lock{m_mtx};
         std::vector<KernelFactory<Op>> res{};
-        if (const auto* e = find<Op>()) {
+        if (const auto* e = find<Op>(); e != nullptr) {
             const auto valid = supported_targets() & targets;
             for (const auto& [target, per_target] : e->kernels) {
                 if ((valid & target) != 0) {

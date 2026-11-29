@@ -1,11 +1,26 @@
 #ifndef TB_H
 #define TB_H
 
+#include <optional>
 #include <string_view>
 
 namespace chepp {
-    bool
-    init_tb(std::string_view path);
+    class Position;
+
+    bool init_tb(std::string_view path);
+
+    // Largest piece count covered by the loaded tablebases, 0 if none are loaded.
+    [[nodiscard]] unsigned tb_max_pieces();
+
+    // win / loss within the 50-move rule; cursed win and blessed loss are draws under it
+    enum class TbWdl { Loss, BlessedLoss, Draw, CursedWin, Win };
+
+    // nullopt if the position is not covered: too many pieces, castling rights, or a non-zero
+    // halfmove clock (Syzygy WDL tables assume the clock was just reset).
+    [[nodiscard]] std::optional<TbWdl> probe_wdl(const Position& pos);
+
+    // Raw fathom root probe result.
+    [[nodiscard]] unsigned probe_dtz(const Position& pos);
 } // namespace chepp
 
 #endif // TB_H

@@ -17,10 +17,6 @@ namespace chepp {
         explicit Bonus(T v) : value_(v) {
         }
 
-        operator T() const {
-            return value_;
-        }
-
         static constexpr T
         max() {
             return Range;
@@ -67,9 +63,9 @@ namespace chepp {
         [[nodiscard]] HistoryBonus&
         at(const Position& position, const Move move) {
             assert(move.is_ok());
-            return m_hist.at(position.piece_at(move.from_sq())).at(move.to_sq());
+            return m_hist[idx(position.piece_at(move.from_sq()))][idx(move.to_sq())];
         }
-        EnumArray<HistoryBonus, Piece, Square> m_hist;
+        std::array<std::array<HistoryBonus, N_SQUARES>, N_PIECES> m_hist;
     };
 
     struct ContinuationHistory {
@@ -77,20 +73,19 @@ namespace chepp {
         get_relevant_history(const Position& position) {
             const Move move = position.move();
             assert(move.is_ok());
-            return m_hist.at(position.moved()).at(move.to_sq());
+            return m_hist[idx(position.moved())][idx(move.to_sq())];
         }
-        EnumArray<History, Piece, Square> m_hist;
+        std::array<std::array<History, N_SQUARES>, N_PIECES> m_hist;
     };
 
     struct CaptureHistory {
         [[nodiscard]] HistoryBonus&
         at(const Position& position, const Move move) {
-            return m_hist.at(position.piece_at(move.from_sq())).at(move.to_sq()).at(position.captured_by_move(move));
+            return m_hist[idx(position.piece_at(move.from_sq()))][idx(move.to_sq())][idx(position.captured_by_move(move))];
         }
-        EnumArray<HistoryBonus, Piece, Square, Piece> m_hist;
+        std::array<std::array<std::array<HistoryBonus, N_PIECES>, N_SQUARES>, N_PIECES> m_hist;
     };
 
-    using RefutationHistory = std::unordered_map<Move, size_t>;
 } // namespace chepp
 
 #endif // HISTORY_H

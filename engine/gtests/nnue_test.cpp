@@ -12,7 +12,7 @@ struct NetworkTest : ::testing::Test {
         registry = std::make_unique<KernelRegistry>();
         register_all_kernels(*registry);
         auto loaded = load_embedded_layers(*registry);
-        ASSERT_TRUE(loaded.has_value()) << loaded.error();
+        ASSERT_TRUE(loaded.has_value()) << fmt::to_string(loaded.error());
         layers = std::make_unique<Layers>(std::move(*loaded));
     }
 
@@ -47,7 +47,7 @@ struct NetworkTest : ::testing::Test {
         std::vector<Position> res{p.last()};
         std::mt19937          rng{seed};
         for (int i = 0; i < plies; ++i) {
-            const auto moves = gen_legal(res.back());
+            const auto moves = legal_moves(res.back());
             if (moves.empty()) {
                 break;
             }
@@ -87,7 +87,7 @@ TEST_F(NetworkTest, IncrementalUpdatesMatchRefresh) {
         for (Usize i = 1; i < positions.size(); ++i) {
             incremental.update(positions[i - 1], positions[i]);
             fresh.init(positions[i]);
-            for (const Color side : Color::all()) {
+            for (const Color side : COLORS) {
                 ASSERT_EQ(incremental.forward(side), fresh.forward(side)) << "ply " << i;
             }
         }
@@ -106,7 +106,7 @@ TEST_F(NetworkTest, DefaultKernelsMatchScalarKernels) {
     for (const auto& pos : positions) {
         simd.init(pos);
         scalar.init(pos);
-        for (const Color side : Color::all()) {
+        for (const Color side : COLORS) {
             ASSERT_EQ(simd.forward(side), scalar.forward(side));
         }
     }
@@ -114,7 +114,9 @@ TEST_F(NetworkTest, DefaultKernelsMatchScalarKernels) {
 
 TEST_F(NetworkTest, LoadRejectsTruncatedFile) {
     const std::vector<U8> bytes(1000);
-    EXPECT_FALSE(load_layers(*registry, bytes).has_value());
+    const auto            res = load_layers(*registry, bytes);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().code, Errc::TruncatedNetwork);
 }
 
 } // namespace

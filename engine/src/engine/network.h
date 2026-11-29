@@ -13,15 +13,20 @@ namespace chepp::nnue {
 
 class NetworkHandle {
   public:
-    NetworkHandle() noexcept {
-        register_all_kernels(m_registry);
-        auto layers = load_embedded_layers(m_registry);
+    NetworkHandle(std::unique_ptr<KernelRegistry> registry, Layers layers, Kernels kernels) noexcept
+        : m_registry(std::move(registry)), m_layers(std::move(layers)), m_kernels(std::move(kernels)) {}
+
+    // Registers all kernels, loads the network embedded in the binary and selects the default kernels.
+    [[nodiscard]] static Result<std::unique_ptr<NetworkHandle>>
+    load_embedded() noexcept {
+        auto registry = std::make_unique<KernelRegistry>();
+        register_all_kernels(*registry);
+        auto layers = load_embedded_layers(*registry);
         if (!layers) {
-            fmt::println(stderr, "error: failed to load network: {}", layers.error());
-            std::abort();
+            return tl::unexpected{std::move(layers.error())};
         }
-        m_layers  = std::move(*layers);
-        m_kernels = make_default_kernels(m_registry, m_layers);
+        auto kernels = make_default_kernels(*registry, *layers);
+        return std::make_unique<NetworkHandle>(std::move(registry), std::move(*layers), std::move(kernels));
     }
 
     NetworkHandle(const NetworkHandle&)            = delete;
@@ -47,7 +52,7 @@ class NetworkHandle {
             return false;
         }
         m_worker = std::jthread([this](const std::stop_token& st) {
-            auto res = make_best_kernels(m_registry, m_layers, st);
+            auto res = make_best_kernels(*m_registry, m_layers, st);
             if (res) {
                 std::scoped_lock lock{m_mtx};
                 m_kernels = std::move(*res);
@@ -65,7 +70,7 @@ class NetworkHandle {
             fmt::println(stderr, "error: tuning is already running");
             return false;
         }
-        auto res = make_best_kernels(m_registry, m_layers, std::stop_token{});
+        auto res = make_best_kernels(*m_registry, m_layers, std::stop_token{});
         if (res) {
             std::scoped_lock lock{m_mtx};
             m_kernels = std::move(*res);
@@ -75,7 +80,7 @@ class NetworkHandle {
     }
 
   private:
-    KernelRegistry     m_registry{};
+    std::unique_ptr<KernelRegistry> m_registry;
     Layers             m_layers{}; // immutable after construction
     Kernels            m_kernels{};
     mutable std::mutex m_mtx{};

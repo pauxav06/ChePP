@@ -17,13 +17,27 @@
 
 #if defined(__BMI2__)
 #define USE_PEXT 1
+#include <immintrin.h>
 #else
 #define USE_PEXT 0
 #endif
 
 namespace chepp {
-    uint64_t
-    pext(uint64_t val, uint64_t mask) noexcept;
+    // Gathers the bits of `val` selected by `mask` into the low bits of the result.
+    [[nodiscard]] HEDLEY_ALWAYS_INLINE uint64_t
+    pext(const uint64_t val, uint64_t mask) noexcept {
+#if USE_PEXT
+        return _pext_u64(val, mask);
+#else
+        uint64_t res = 0;
+        for (uint64_t bit = 1; mask != 0; bit <<= 1) {
+            const uint64_t lowest = mask & -mask;
+            if ((val & lowest) != 0) res |= bit;
+            mask ^= lowest;
+        }
+        return res;
+#endif
+    }
 
     class Bitboard {
       public:
@@ -44,11 +58,11 @@ namespace chepp {
         constexpr Bitboard() noexcept = default;
         explicit constexpr Bitboard(const U64 v) noexcept : m_{v} {
         }
-        explicit constexpr Bitboard(const Square s) noexcept : m_{static_cast<U64>(1) << s.index()} {
+        explicit constexpr Bitboard(const Square s) noexcept : m_{static_cast<U64>(1) << idx(s)} {
         }
-        explicit constexpr Bitboard(const Rank r) noexcept : m_{RANK_1_MASK << (8 * r.index())} {
+        explicit constexpr Bitboard(const Rank r) noexcept : m_{RANK_1_MASK << (8 * idx(r))} {
         }
-        explicit constexpr Bitboard(const File f) noexcept : m_{FILE_A_MASK << f.index()} {
+        explicit constexpr Bitboard(const File f) noexcept : m_{FILE_A_MASK << idx(f)} {
         }
 
         static constexpr Bitboard
@@ -60,9 +74,6 @@ namespace chepp {
             return Bitboard{FILE_A} | Bitboard{FILE_H} | Bitboard{RANK_1} | Bitboard{RANK_8};
         }
 
-        [[nodiscard]] explicit constexpr operator U64() const noexcept {
-            return m_;
-        }
         [[nodiscard]] constexpr U64
         value() const noexcept {
             return m_;
@@ -118,8 +129,13 @@ namespace chepp {
         operator!=(const Bitboard o) const noexcept {
             return m_ != o.m_;
         }
-        [[nodiscard]] constexpr explicit operator bool() const noexcept {
+        [[nodiscard]] constexpr bool
+        any() const noexcept {
             return m_ != 0;
+        }
+        [[nodiscard]] constexpr bool
+        is_empty() const noexcept {
+            return m_ == 0;
         }
 
         [[nodiscard]] constexpr bool
@@ -143,19 +159,19 @@ namespace chepp {
         }
         [[nodiscard]] constexpr bool
         is_set(const Square sq) const noexcept {
-            return is_set(sq.value());
+            return is_set(static_cast<int>(idx(sq)));
         }
         constexpr Bitboard&
         set(const Square sq) noexcept {
-            return set(sq.value());
+            return set(static_cast<int>(idx(sq)));
         }
         constexpr Bitboard&
         unset(const Square sq) noexcept {
-            return unset(sq.value());
+            return unset(static_cast<int>(idx(sq)));
         }
         constexpr Bitboard&
         flip(const Square sq) noexcept {
-            return flip(sq.value());
+            return flip(static_cast<int>(idx(sq)));
         }
 
         [[nodiscard]] constexpr int
@@ -179,8 +195,8 @@ namespace chepp {
         void
         for_each_square(F&& f) const {
             Bitboard bb{m_};
-            while (bb) {
-                f(Square{bb.pop_lsb()});
+            while (bb.any()) {
+                f(to_enum<Square>(bb.pop_lsb()));
             }
         }
 
@@ -200,7 +216,7 @@ namespace chepp {
 
             constexpr Square
             operator*() const noexcept {
-                return Square{current_};
+                return to_enum<Square>(current_);
             }
             constexpr iterator&
             operator++() noexcept {
@@ -264,9 +280,10 @@ namespace chepp {
             std::string out(empty_board);
 
             for (const Square sq : *this) {
-                const auto idx = row_len + (RANK_8 - sq.rank()).value() * row_len + col_len * (sq.file().value() + 1);
-                assert(idx >= 0);
-                out[static_cast<std::size_t>(idx)] = 'X';
+                const auto i = row_len + static_cast<Isize>(idx(flip_rank(rank_of(sq)))) * row_len +
+                               col_len * static_cast<Isize>(idx(file_of(sq)) + 1);
+                assert(i >= 0);
+                out[static_cast<std::size_t>(i)] = 'X';
             }
 
             return out;
@@ -287,12 +304,13 @@ struct std::hash<chepp::Bitboard> {
     }
 };
 
-namespace chepp::movegen {
+namespace chepp {
     namespace detail {
+        // squares that do not wrap around the board when shifted in `dir`
         template <Direction dir>
             requires(dir != NO_DIRECTION)
-        static constexpr Bitboard
-        direction_mask() {
+        constexpr Bitboard
+        shift_mask() {
             if constexpr (dir == EAST || dir == NORTH_EAST || dir == SOUTH_EAST) {
                 return ~Bitboard(FILE_H);
             } else if constexpr (dir == WEST || dir == NORTH_WEST || dir == SOUTH_WEST) {
@@ -303,299 +321,19 @@ namespace chepp::movegen {
         }
     } // namespace detail
 
+    // Shifts by each direction in turn, dropping squares that leave the board.
     template <Direction... Dirs>
-    static constexpr Bitboard
+    constexpr Bitboard
     shift(Bitboard b) {
-        if constexpr (sizeof...(Dirs) == 0) {
-            return b;
-        } else if constexpr (sizeof...(Dirs) == 1) {
-            constexpr Direction dir  = std::get<0>(std::tuple{Dirs...});
-            constexpr Bitboard  mask = detail::direction_mask<dir>();
-            return dir > 0 ? (b & mask) << dir : (b & mask) >> -dir;
+        if constexpr (sizeof...(Dirs) == 1) {
+            constexpr int      step = offset(std::get<0>(std::tuple{Dirs...}));
+            constexpr Bitboard mask = detail::shift_mask<std::get<0>(std::tuple{Dirs...})>();
+            return step > 0 ? (b & mask) << step : (b & mask) >> -step;
         } else {
             ((b = shift<Dirs>(b)), ...);
             return b;
         }
     }
-
-    namespace detail {
-        template <Direction... Dirs>
-        static constexpr Bitboard
-        ray(const Square sq, const Bitboard blockers = bb::empty()) {
-            if constexpr (sizeof...(Dirs) == 1) {
-                constexpr Direction Dir     = std::get<0>(std::tuple{Dirs...});
-                Bitboard            attacks = bb::empty();
-                Bitboard            bb      = shift<Dir>(Bitboard(sq));
-                while (bb) {
-                    attacks |= bb;
-                    if ((bb & blockers) != bb::empty()) break;
-                    bb = shift<Dir>(bb);
-                }
-                return attacks;
-            } else {
-                return (ray<Dirs>(sq, blockers) | ...);
-            }
-        }
-
-        constexpr Bitboard
-        orthogonal_rays(const Square sq, const Bitboard blockers = Bitboard::empty()) {
-            return ray<NORTH, EAST, SOUTH, WEST>(sq, blockers);
-        }
-
-        constexpr Bitboard
-        diagonal_rays(const Square sq, const Bitboard blockers = Bitboard::empty()) {
-            return ray<NORTH_EAST, SOUTH_EAST, NORTH_WEST, SOUTH_WEST>(sq, blockers);
-        }
-
-        template <PieceType pc>
-        constexpr Bitboard
-        ray(const Square sq, const Bitboard blockers = bb::empty()) {
-            static_assert(pc == BISHOP || pc == ROOK || pc == QUEEN);
-            if constexpr (pc == BISHOP)
-                return diagonal_rays(sq, blockers);
-            else if constexpr (pc == ROOK)
-                return orthogonal_rays(sq, blockers);
-            else if constexpr (pc == QUEEN)
-                return ray<BISHOP>(sq, blockers) | ray<ROOK>(sq, blockers);
-            else
-                return bb::empty();
-        }
-
-        template <PieceType pc>
-        constexpr Bitboard
-        relevancy_mask(const Square sq) {
-            Bitboard mask = ~bb::sides();
-            if constexpr (pc == ROOK) {
-                if (sq.rank() == RANK_1 || sq.rank() == RANK_8) mask |= Bitboard(sq.rank());
-                if (sq.file() == FILE_A || sq.file() == FILE_H) mask |= Bitboard(sq.file());
-                mask &= ~bb::corners();
-            }
-            return ray<pc>(sq) & mask;
-        }
-
-        using lines_type = EnumArray<Bitboard, Square, Square>;
-        constexpr Bitboard
-        compute_lines(const Square sq1, const Square sq2) {
-            if (sq1.file() == sq2.file()) return Bitboard{sq1.file()};
-            if (sq1.rank() == sq2.rank()) return Bitboard{sq1.rank()};
-            if (sq1.file().value() - sq1.rank().value() == sq2.file().value() - sq2.rank().value() ||
-                sq1.file().value() + sq1.rank().value() == sq2.file().value() + sq2.rank().value()) {
-                return (diagonal_rays(sq1) & diagonal_rays(sq2)).set(sq1).set(sq2);
-            }
-            return bb::empty();
-        }
-
-        using from_to_type = EnumArray<Bitboard, Square, Square>;
-        static constexpr Bitboard
-        compute_from_to(const Square from, const Square to) {
-            return orthogonal_rays(from).is_set(to)
-                       ? (orthogonal_rays(from, Bitboard(to)) & orthogonal_rays(to, Bitboard(from))).set(from).set(to)
-                   : diagonal_rays(from).is_set(to)
-                       ? (diagonal_rays(from, Bitboard(to)) & diagonal_rays(to, Bitboard(from))).set(from).set(to)
-                       : bb::empty();
-        }
-
-        inline constexpr EnumArray<Bitboard, Color, Square> PAWN_PSEUDO_ATTACKS{
-            std::in_place, [](const Color c, const Square sq) {
-                const Bitboard bb{sq};
-                return c == WHITE ? shift<NORTH_WEST>(bb) | shift<NORTH_EAST>(bb)
-                                  : shift<SOUTH_WEST>(bb) | shift<SOUTH_EAST>(bb);
-            }};
-        inline constexpr EnumArray<Bitboard, PieceType, Square> PIECE_PSEUDO_ATTACKS{
-            std::in_place, [](const PieceType pt, const Square sq) {
-                const Bitboard bb{sq};
-                if (pt == KNIGHT) {
-                    return shift<NORTH, NORTH, EAST>(bb) | shift<NORTH, NORTH, WEST>(bb) |
-                           shift<SOUTH, SOUTH, EAST>(bb) | shift<SOUTH, SOUTH, WEST>(bb) |
-                           shift<EAST, EAST, NORTH>(bb) | shift<EAST, EAST, SOUTH>(bb) | shift<WEST, WEST, NORTH>(bb) |
-                           shift<WEST, WEST, SOUTH>(bb);
-                } else if (pt == BISHOP) {
-                    return diagonal_rays(sq);
-                } else if (pt == ROOK) {
-                    return orthogonal_rays(sq);
-                } else if (pt == QUEEN) {
-                    return diagonal_rays(sq) | orthogonal_rays(sq);
-                } else if (pt == KING) {
-                    return shift<NORTH>(bb) | shift<SOUTH>(bb) | shift<EAST>(bb) | shift<WEST>(bb) |
-                           shift<NORTH, EAST>(bb) | shift<NORTH, WEST>(bb) | shift<SOUTH, EAST>(bb) |
-                           shift<SOUTH, WEST>(bb);
-                }
-                return bb::empty();
-            }};
-
-        template <PieceType pc>
-        constexpr std::size_t
-        magics_size() {
-            size_t ret = 0;
-            for (auto sq = A1; sq <= H8; ++sq) {
-                ret += 1ULL << relevancy_mask<pc>(sq).popcount();
-            }
-            return ret;
-        }
-
-        template <PieceType pc, typename Indexer>
-            requires(std::is_aggregate_v<Indexer>)
-        struct MagicsBase {
-            using indexer_t  = Indexer;
-            using index_type = Indexer::index_type;
-            using mask_type  = Bitboard::U64;
-
-            static constexpr size_t size = magics_size<pc>();
-
-            EnumArray<Indexer, Square>    m_indexers{};
-            EnumArray<index_type, Square> m_offsets{};
-            std::array<mask_type, size>   m_attacks{};
-
-            template <typename OutIt>
-            OutIt write(OutIt out) const {
-                ranges::for_each(m_indexers, [&](const auto& idx) { out = idx.write(out); });
-                ranges::for_each(m_offsets, [&](const auto& off) { out = utils::write(off, out); });
-                ranges::for_each(m_attacks, [&](const auto& atk) { out = utils::write(atk, out); });
-                return out;
-            }
-            template <typename InIt>
-            InIt read(InIt in) {
-                ranges::for_each(m_indexers, [&](auto& idx) { in = idx.read(in); });
-                ranges::for_each(m_offsets, [&](auto& off) { in = utils::read(off, in); });
-                ranges::for_each(m_attacks, [&](auto& atk) { in = utils::read(atk, in); });
-                return in;
-            }
-
-            void
-            init() {
-                size_t offset = 0;
-
-                for (Square sq : Square::all()) {
-                    const auto        mask = relevancy_mask<pc>(sq);
-                    const std::size_t combinations{size_t{1} << mask.popcount()};
-
-                    std::vector<mask_type> blockers_vec;
-                    blockers_vec.reserve(combinations);
-                    for (std::size_t comb{size_t{0}}; comb < combinations; ++comb) {
-                        Bitboard    bb{0};
-                        std::size_t idx{0};
-                        for (const Square s : mask) {
-                            if (comb & (size_t{1} << idx++)) {
-                                bb.set(s);
-                            }
-                        }
-                        blockers_vec.push_back(bb.value());
-                    }
-
-                    m_indexers.at(sq) = Indexer::make(mask.value(), blockers_vec);
-                    m_offsets.at(sq)  = static_cast<index_type>(offset);
-                    for (auto& i : blockers_vec) {
-                        m_attacks[offset + m_indexers.at(sq).index(i)] = ray<pc>(sq, Bitboard{i}).value();
-                    }
-
-                    offset += combinations;
-                }
-            }
-
-            [[nodiscard]] HEDLEY_ALWAYS_INLINE Bitboard
-            attack(Square sq, Bitboard occupancy) const noexcept {
-                return Bitboard{m_attacks[m_offsets[sq] + m_indexers[sq].index(occupancy.value())]};
-            }
-        };
-
-        struct ShiftIndexer {
-            using index_type = uint32_t;
-            using mask_type  = Bitboard::U64;
-            using magic_type = uint64_t;
-            using shift_type = int32_t;
-
-            mask_type  m_mask{};
-            shift_type m_shift{};
-            magic_type m_magic{};
-
-            template <typename OutIt>
-            OutIt write(OutIt out) const {
-                out = utils::write(m_mask, out);
-                out = utils::write(m_shift, out);
-                out = utils::write(m_magic, out);
-                return out;
-            }
-
-            template <typename InIt>
-            InIt read(InIt in) {
-                in = utils::read(m_mask, in);
-                in = utils::read(m_shift, in);
-                in = utils::read(m_magic, in);
-                return in;
-            }
-
-            static ShiftIndexer
-            make(const mask_type mask, const std::vector<mask_type>& blockers) {
-                return ShiftIndexer{mask, 64 - bit::popcount(mask), find_magic(mask, blockers)};
-            }
-
-            [[nodiscard]] constexpr HEDLEY_ALWAYS_INLINE index_type
-            index(const mask_type blockers) const {
-                return static_cast<index_type>(((blockers & m_mask) * m_magic) >> m_shift);
-            }
-
-            static magic_type
-            find_magic(const mask_type mask, const std::vector<mask_type>& blockers) {
-                constexpr uint64_t MAX_TRIES = 1'000'000;
-
-                for (uint64_t tries = 0; tries < MAX_TRIES; ++tries) {
-                    const magic_type candidate = random_magic();
-                    bool             fail      = false;
-                    std::vector      used(1ULL << bit::popcount(mask), false);
-
-                    for (const auto& blocker : blockers) {
-                        const auto idx =
-                            static_cast<index_type>(((blocker & mask) * candidate) >> (64 - bit::popcount(mask)));
-                        if (used.at(idx)) {
-                            fail = true;
-                            break;
-                        }
-                        used.at(idx) = true;
-                    }
-
-                    if (!fail) return candidate;
-                }
-
-                fmt::println(stderr, "Failed to find magic number for slider movegen");
-                std::abort();
-            }
-
-            static magic_type
-            random_magic() {
-                static std::random_device                      rd;
-                static std::mt19937_64                         gen(rd());
-                static std::uniform_int_distribution<uint64_t> dist{};
-                return dist(gen) & dist(gen) & dist(gen);
-            }
-        };
-
-        struct PEXTIndexer {
-            using index_type = uint32_t;
-            using mask_type  = Bitboard::U64;
-
-            mask_type m_mask{};
-
-            template <typename OutIt>
-            OutIt write(OutIt out) const {
-                return utils::write(m_mask, out);
-            }
-
-            template <typename InIt>
-            InIt read(InIt in) {
-                return utils::read(m_mask, in);
-            }
-
-            static constexpr PEXTIndexer
-            make(const mask_type mask, const std::vector<mask_type>&) {
-                return PEXTIndexer{mask};
-            }
-
-            [[nodiscard]] HEDLEY_ALWAYS_INLINE index_type
-            index(mask_type blockers) const {
-                return static_cast<index_type>(pext(blockers, m_mask));
-            }
-        };
-    } // namespace detail
-} // namespace chepp::movegen
+} // namespace chepp
 
 #endif

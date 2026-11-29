@@ -1,92 +1,29 @@
 #ifndef CHEPP_MOVEGEN_H
 #define CHEPP_MOVEGEN_H
 
-#include "bitboard.h"
+#include "position.h"
+#include "types.h"
 
-#include "generated/from_to.h"
-#include "generated/lines.h"
+namespace chepp {
 
-#include <bit>
+// Moves that follow piece movement rules and resolve checks, but may still expose the king
+// (pinned pieces, king steps into an attacked square). Filter with Position::is_legal.
+[[nodiscard]] MoveList pseudo_legal_moves(const Position& pos) noexcept;
 
-namespace chepp::movegen {
-    namespace detail {
-        inline EnumArray<Bitboard, Square, Square> LINES{};
-        inline EnumArray<Bitboard, Square, Square> FROM_TO{};
-        void init_magics() noexcept;
-        Bitboard rook_attacks(Square sq, Bitboard occupancy) noexcept;
-        Bitboard bishop_attacks(Square sq, Bitboard occupancy) noexcept;
-    } // namespace detail
+[[nodiscard]] MoveList legal_moves(const Position& pos) noexcept;
 
-    inline static void init() {
-        static std::once_flag init_once;
-        std::call_once(init_once, [] {
-            utils::read_range(detail::LINES, GENERATED_LINES.begin());
-            utils::read_range(detail::FROM_TO, GENERATED_FROM_TO.begin());
-            detail::init_magics();
-        });
-    }
+// Whether a pseudo-legal move keeps the mover's king safe.
+[[nodiscard]] bool is_legal(const Position& pos, Move move) noexcept;
 
-    struct Initializer {
-        Initializer() { init(); }
-    };
+// Whether `move` is one of legal_moves(pos). Generates all moves: for validating user input.
+[[nodiscard]] bool is_legal_move(const Position& pos, Move move);
 
-    inline Initializer g_initializer;
+// Number of leaf nodes `depth` plies below `pos`.
+[[nodiscard]] Usize perft(const Position& pos, int depth) noexcept;
 
-    inline constexpr Bitboard
-    line(const Square sq1, const Square sq2) {
-        return detail::LINES[sq1][sq2];
-    }
+// Prints the perft count below each move of `pos`, then the total.
+void perft_divide(const Position& pos, int depth) noexcept;
 
-    inline constexpr bool
-    are_aligned(const Square sq1, const Square sq2, const Square sq3) {
-        return line(sq1, sq2) == line(sq2, sq3);
-    }
-
-    inline constexpr Bitboard
-    from_to_incl(const Square sq1, const Square sq2) {
-        return detail::FROM_TO[sq1][sq2];
-    }
-
-    inline constexpr Bitboard
-    from_to_excl(const Square sq1, const Square sq2) {
-        return from_to_incl(sq1, sq2).unset(sq1).unset(sq2);
-    }
-
-    template <PieceType pc>
-        requires(pc != NO_PIECE_TYPE)
-    inline constexpr Bitboard
-    pseudo_attack(const Square sq, const Color c) noexcept {
-        if constexpr (pc == PAWN) {
-            return detail::PAWN_PSEUDO_ATTACKS[c][sq];
-        } else if constexpr (pc == KNIGHT || pc == BISHOP || pc == ROOK || pc == QUEEN || pc == KING) {
-            return detail::PIECE_PSEUDO_ATTACKS[pc][sq];
-        }
-        return {};
-    }
-
-    template <PieceType pc>
-        requires(pc != NO_PIECE_TYPE)
-    inline constexpr Bitboard
-    attacks(const Square sq, const Bitboard occupancy = bb::empty(), const Color c = WHITE) noexcept {
-        if constexpr (pc == BISHOP) {
-            return detail::bishop_attacks(sq, occupancy);
-        } else if constexpr (pc == ROOK) {
-            return detail::rook_attacks(sq, occupancy);
-        } else if constexpr (pc == QUEEN) {
-            return attacks<BISHOP>(sq, occupancy) | attacks<ROOK>(sq, occupancy);
-        } else if constexpr (pc == PAWN || pc == KNIGHT || pc == KING) {
-            return pseudo_attack<pc>(sq, c);
-        }
-        return {};
-    }
-
-    inline static const EnumArray<Bitboard (*)(Square, Bitboard, Color), PieceType> attack_table{
-        constexpr_in_place, []<PieceType pt>(std::integral_constant<PieceType, pt>) { return &attacks<pt>; }};
-
-    inline constexpr Bitboard
-    attacks(const PieceType pt, const Square sq, const Bitboard occupancy = bb::empty(), const Color c = WHITE) {
-        return attack_table.at(pt)(sq, occupancy, c);
-    }
-} // namespace chepp::movegen
+} // namespace chepp
 
 #endif // CHEPP_MOVEGEN_H

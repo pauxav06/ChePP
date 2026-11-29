@@ -22,11 +22,12 @@ namespace chepp {
     };
 
     struct TT {
-        enum Bound : uint8_t {
+        enum class Bound : uint8_t {
             EXACT,
             LOWER,
             UPPER,
         };
+        using enum Bound;
 
         struct Entry {
 
@@ -52,13 +53,12 @@ namespace chepp {
             uint8_t       repetitions{0};
         };
 
+        // Allocates (and clears) the table. Must be called before probe/store.
         void
-        init(const size_t mb) {
+        resize(const size_t mb) {
             m_generation = 1;
             m_size       = floor_power_of_two(mb * 1024 * 1024 / sizeof(Entry));
-            m_table.resize(m_size);
-            std::ranges::fill(m_table, Entry());
-            fmt::println(stdout, "Init tt with {} entries ", m_size);
+            m_table.assign(m_size, Entry());
         }
 
         void
@@ -95,10 +95,12 @@ namespace chepp {
 
             bool replace = (old.hash != hash) || (old.generation != candidate.generation || old.depth <= candidate.depth);
             if (!replace) return;
-            if (candidate.move || old.hash != candidate.hash) old.move = move;
+            // a new search of the same position without a best move keeps the previous one
+            const Move kept_move = (move == Move::none() && old.hash == hash) ? old.move : move;
             if (candidate.bound == TT::EXACT || candidate.hash != old.hash || candidate.depth + 4 > old.depth) {
                 old = candidate;
             }
+            old.move = kept_move;
         }
 
         void
@@ -106,19 +108,20 @@ namespace chepp {
             m_generation++;
         }
 
+        // mate and tablebase scores count plies from the node; the table stores them from the root
         static int
         store_score(const int score, const int ply) {
-            if (score >= MATE_IN_MAX_PLY) return score + ply;
-            if (score <= MATED_IN_MAX_PLY) return score - ply;
+            if (score >= WIN_TB - MAX_PLY) return score + ply;
+            if (score <= LOSS_TB + MAX_PLY) return score - ply;
             return score;
-        };
+        }
 
         static int
         read_score(const int score, const int ply) {
-            if (score >= MATE_IN_MAX_PLY) return score - ply;
-            if (score <= MATED_IN_MAX_PLY) return score + ply;
+            if (score >= WIN_TB - MAX_PLY) return score - ply;
+            if (score <= LOSS_TB + MAX_PLY) return score + ply;
             return score;
-        };
+        }
 
       private:
         [[nodiscard]] size_t

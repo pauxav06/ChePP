@@ -31,23 +31,32 @@ struct ConstexprPRNG {
 namespace chepp::zobrist {
     using Hash = uint64_t;
 
-    template <std::size_t seed, typename... TS>
-    struct RandomHashTable {
-        inline static constexpr EnumArray<Hash, TS...> table {
-            std::in_place, [rng = ConstexprPRNG{seed}] (auto...) mutable {
-                return rng.next();
-            }
-        };
-    };
+    // Filled in row-major order from one PRNG stream per table.
+    inline constexpr auto PSQ = [] {
+        ConstexprPRNG                                           rng{0x1234};
+        std::array<std::array<Hash, N_SQUARES>, N_PIECES> res{};
+        for (auto& row : res) {
+            for (auto& h : row) h = rng.next();
+        }
+        return res;
+    }();
 
-    using PSQ = RandomHashTable<0x1234, Piece, Square>;
-    using EP = RandomHashTable<0x432, File>;
-    using CASTLING = RandomHashTable<0x888, CastlingType>;
-    using SIDE = RandomHashTable<0x111111, Color>;
+    template <std::size_t N>
+    constexpr std::array<Hash, N>
+    random_hashes(const std::uint64_t seed) {
+        ConstexprPRNG        rng{seed};
+        std::array<Hash, N> res{};
+        for (auto& h : res) h = rng.next();
+        return res;
+    }
+
+    inline constexpr auto EP       = random_hashes<N_FILES>(0x432);
+    inline constexpr auto CASTLING = random_hashes<N_CASTLING_TYPES>(0x888);
+    inline constexpr auto SIDE     = random_hashes<N_COLORS>(0x111111);
 
     inline constexpr void
     flip_piece(Hash& hash, const Piece pt, const Square sq) {
-        hash ^= PSQ::table.at(pt).at(sq);
+        hash ^= PSQ[idx(pt)][idx(sq)];
     }
 
     inline constexpr void
@@ -58,25 +67,25 @@ namespace chepp::zobrist {
 
     inline constexpr void
     promote_piece(Hash& hash, const Color c, const PieceType pt, const Square sq) {
-        flip_piece(hash, Piece{c, PAWN}, sq);
-        flip_piece(hash, Piece{c, pt}, sq);
+        flip_piece(hash, make_piece(c, PAWN), sq);
+        flip_piece(hash, make_piece(c, pt), sq);
     }
 
     inline constexpr void
     flip_castling_rights(Hash& hash, const uint8_t mask) {
-        for (auto type : {WHITE_KINGSIDE, WHITE_QUEENSIDE, BLACK_KINGSIDE, BLACK_QUEENSIDE}) {
-            if (mask & type.mask()) hash ^= CASTLING::table.at(type);
+        for (const CastlingType type : CASTLING_TYPES) {
+            if ((mask & castling_mask(type)) != 0) hash ^= CASTLING[idx(type)];
         }
     }
 
     inline constexpr void
     flip_ep(Hash& hash, const File fl) {
-        hash ^= EP::table.at(fl);
+        hash ^= EP[idx(fl)];
     }
 
     inline constexpr void
     flip_color(Hash& hash) {
-        hash ^= SIDE::table.at(WHITE);
+        hash ^= SIDE[idx(WHITE)];
     }
 
 } // namespace chepp::zobrist

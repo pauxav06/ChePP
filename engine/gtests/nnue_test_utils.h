@@ -32,7 +32,7 @@ LayerPtr<Op> load_layer(const KernelRegistry& registry, const std::vector<U8>& b
     EXPECT_NE(layer, nullptr) << "layer not registered";
     if (layer) {
         const auto loaded = layer->load(bytes);
-        EXPECT_TRUE(loaded.has_value()) << (loaded ? "" : loaded.error());
+        EXPECT_TRUE(loaded.has_value()) << (loaded ? "" : fmt::to_string(loaded.error()));
         if (loaded) {
             EXPECT_EQ(*loaded, bytes.size());
         }
