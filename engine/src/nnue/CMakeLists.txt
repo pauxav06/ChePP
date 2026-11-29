@@ -23,6 +23,13 @@ embed_bin(TARGET ChePP_nnue_core NAME weights BIN ${NNUE_FILE} DIR ${CMAKE_CURRE
 target_include_directories(ChePP_nnue_core INTERFACE include)
 target_include_directories(ChePP_nnue_core INTERFACE .)
 
-add_library(ChePP_nnue STATIC nnue.cpp)
-target_link_libraries(ChePP_nnue PRIVATE compat options warnings optimization ChePP_core noexcept)
-target_link_libraries(ChePP_nnue PUBLIC hwy ChePP_nnue_core)
+add_library(ChePP_nnue STATIC
+        layer.cpp
+        utils.cpp
+        accumulator.cpp
+        relu.cpp
+        affine.cpp
+        nnue.cpp
+)
+target_link_libraries(ChePP_nnue PRIVATE compat options warnings optimization noexcept hwy)
+target_link_libraries(ChePP_nnue PUBLIC ChePP_core ChePP_nnue_core)

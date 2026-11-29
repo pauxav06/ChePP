@@ -65,3 +65,14 @@ ehthumbs.db
 
 *~
 
+
+# build trees and IDE state
+build/
+build-*/
+cmake-build-*/
+.cache/
+.vscode/
+.local/
+
+# downloaded by CMake
+engine/src/nnue/weights.net

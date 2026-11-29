@@ -1,14 +1,17 @@
-#include <hwy/aligned_allocator.h>
+#include "affine.tpp"
 
-#include <tuple>
-#include <utility>
-
-#include "affine.h"
+#include "macros.h"
 #include "matrix.h"
 #include "mdspan.h"
-#include "utils.h"
 
-#include <memory>
+#include <hwy/aligned_allocator.h>
+
+#include <cstring>
+#include <tuple>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 #if defined(CHEPP_AFFINE_INL_H_) == defined(HWY_TARGET_TOGGLE)
 #ifdef CHEPP_AFFINE_INL_H_
@@ -17,355 +20,284 @@
 #define CHEPP_AFFINE_INL_H_
 #endif
 
-#include "layer-inl.h"
 #include <hwy/highway.h>
+#include "layer-inl.h"
 
 HWY_BEFORE_NAMESPACE();
+namespace chepp::nnue::layers::HWY_NAMESPACE {
+namespace hn = hwy::HWY_NAMESPACE;
 
-namespace chepp::nnue::layers {
-    namespace HWY_NAMESPACE {
-        namespace hn = hwy::HWY_NAMESPACE;
+template <IsAffine Op, ScalarConfig cfg>
+struct KernelDef<Op, cfg> final : Kernel<Op> {
+    using Input  = Op::Input;
+    using Output = Op::Output;
+    using Weight = Op::Weight;
+    using Bias   = Op::Bias;
 
-        using namespace hwy;
-        using namespace utils;
+    using WeightsExt = md::extents<Usize, Op::output_size, Op::input_size>;
+    using Weights    = md::mdspan<const Weight, WeightsExt>;
 
-        template <typename InT, size_t IS, typename OutT, size_t OS, typename WT, typename BT, default_config_t cfg>
-            requires(std::is_same_v<default_config_t, decltype(cfg)>)
-        struct Kernel<Affine<InT, IS, OutT, OS, WT, BT>, cfg> final : Affine<InT, IS, OutT, OS, WT, BT>::ikernel_t {
-            using affine_t = Affine<InT, IS, OutT, OS, WT, BT>;
-            using layer_t  = affine_t::layer_t;
-            using base_t   = affine_t::ikernel_t;
+    explicit KernelDef(const Layer<Op>& l) noexcept
+        : m_weights_data(l.weights().begin(), l.weights().end()), m_biases_data(l.biases().begin(), l.biases().end()),
+          m_weights(m_weights_data.data()) {}
 
-            using base_t::base_t;
-            using base_t::layer;
+    [[nodiscard]] std::string name() const noexcept override {
+        return fmt::format("scalar,target={}", hwy::TargetName(HWY_TARGET));
+    }
 
-            using weight_t          = affine_t::weight_t;
-            using bias_t            = affine_t::bias_t;
-            using weights_extents_t = md::extents<size_t, affine_t::output_size_v, affine_t::input_size_v>;
-            using biases_extents_t  = md::extents<size_t, affine_t::output_size_v>;
+    [[nodiscard]] Usize input_padding() const noexcept override { return 0; }
+    [[nodiscard]] Usize output_padding() const noexcept override { return 0; }
 
-            using input_t  = affine_t::input_t;
-            using output_t = affine_t::output_t;
-
-            using input_extents_t  = md::extents<size_t, affine_t::input_size_v>;
-            using output_extents_t = md::extents<size_t, affine_t::output_size_v>;
-
-            using weights_t = md::mdspan<const weight_t, weights_extents_t>;
-            using biases_t  = md::mdspan<const bias_t, biases_extents_t>;
-
-            [[nodiscard]] std::string
-            name() const noexcept override {
-                return fmt::format("default,target={}", TargetName(HWY_TARGET));
+    void forward(const Input* const HWY_RESTRICT in, Output* const HWY_RESTRICT out) const noexcept override {
+        for (Usize row = 0; row < Op::output_size; ++row) {
+            Output acc = 0;
+            for (Usize col = 0; col < Op::input_size; ++col) {
+                acc += static_cast<Output>(MD_ACCESS(m_weights, row, col)) * static_cast<Output>(in[col]);
             }
+            out[row] = acc + static_cast<Output>(m_biases_data[row]);
+        }
+    }
 
-            explicit Kernel(const std::shared_ptr<layer_t>& l) noexcept
-                : base_t(l), m_weights_data(std::begin(l->weights()), std::end(l->weights())),
-                  m_biases_data(std::begin(l->biases()), std::end(l->biases())), m_weights(std::data(m_weights_data)),
-                  m_biases(std::data(m_biases_data)) {
-            }
-
-            void
-            forward(const input_t* HWY_RESTRICT input, output_t* HWY_RESTRICT output) const noexcept override {
-                for (extent_type row = 0; row < m_weights.extent(0); ++row) {
-                    output_t acc = 0;
-                    for (extent_type col = 0; col < m_weights.extent(1); ++col) {
-                        acc +=
-                            static_cast<output_t>(MD_ACCESS(m_weights, row, col)) * static_cast<output_t>(input[col]);
-                    }
-                    output[row] = acc + MD_ACCESS(m_biases, row);
-                }
-            }
-
-          private:
-            hwy::AlignedVector<weight_t> m_weights_data;
-            hwy::AlignedVector<bias_t>   m_biases_data;
-            weights_t                    m_weights;
-            biases_t                     m_biases;
-        };
+  private:
+    hwy::AlignedVector<Weight> m_weights_data;
+    hwy::AlignedVector<Bias>   m_biases_data;
+    Weights                    m_weights;
+};
 
 #if HWY_TARGET != HWY_SCALAR
 
-        template <typename InT, size_t IS, typename OutT, size_t OS, typename WT, typename BT, AffineSimdColMaj cfg>
-            requires(std::is_same_v<AffineSimdColMaj, decltype(cfg)> &&
-                     std::is_same_v<std::tuple<InT, OutT, WT, BT>, std::tuple<uint8_t, int32_t, int8_t, int32_t>> &&
-                     is_power_of_two(cfg.unroll))
-        struct Kernel<Affine<InT, IS, OutT, OS, WT, BT>, cfg> final : Affine<InT, IS, OutT, OS, WT, BT>::ikernel_t {
-            using affine_t = Affine<InT, IS, OutT, OS, WT, BT>;
-            using layer_t  = affine_t::layer_t;
-            using base_t   = affine_t::ikernel_t;
+template <typename Op>
+concept IsU8I8Affine = IsAffine<Op> && std::is_same_v<std::tuple<typename Op::Input, typename Op::Output, typename Op::Weight, typename Op::Bias>,
+                                                     std::tuple<U8, I32, I8, I32>>;
 
-            using base_t::base_t;
-            using base_t::layer;
+// acc += dot4(a, b) per 32-bit lane, a: u8, b: i8
+template <AffineOperation operation, class Dout, class Vin, class Vw, class Vout>
+HWY_INLINE Vout affine_dot(const Dout dout, const Vin a, const Vw b, const Vout acc) noexcept {
+    if constexpr (operation == AffineOperation::SumOfMulQuadAdd) {
+        return hn::SumOfMulQuadAccumulate(dout, a, b, acc);
+    } else {
+        using Dhalf      = hn::RepartitionToNarrow<Dout>;
+        const auto sum0 = hn::SatWidenMulPairwiseAdd(Dhalf(), a, b);
+        const Vout sum1 = hn::WidenMulPairwiseAdd(dout, sum0, hn::Set(Dhalf(), 1));
+        return hn::Add(acc, sum1);
+    }
+}
 
-            using weight_t = affine_t::weight_t;
-            using bias_t   = affine_t::bias_t;
-            using input_t  = affine_t::input_t;
-            using output_t = affine_t::output_t;
-
-            static constexpr extent_type unroll{cfg.unroll};
-            static constexpr extent_type pack{sizeof(output_t) / sizeof(input_t)};
-
-            using Dw      = hn::ScalableTag<weight_t>;
-            using Din     = hn::ScalableTag<input_t>;
-            using Dpacked = hn::RepartitionToWideX2<Din>;
-            using Dout    = hn::ScalableTag<output_t>;
-            using Vw      = hn::VFromD<Dw>;
-            using Vin     = hn::VFromD<Din>;
-            using Vpacked = hn::VFromD<Dpacked>;
-            using Vout    = hn::VFromD<Dout>;
-
-            using packed_type = hn::TFromD<Dpacked>;
-
-            HWY_STATIC_CONSTEXPR size_t m_input_lanes{hn::Lanes(Din())};
-            HWY_STATIC_CONSTEXPR size_t m_output_lanes{hn::Lanes(Dout())};
-            static constexpr size_t     m_padded_input_size{pad_up(affine_t::input_size_v, pack* unroll)};
-            static constexpr size_t     m_input_padding{m_padded_input_size - affine_t::input_size_v};
-            static constexpr size_t     m_chunks{m_padded_input_size / (pack * unroll)};
-            HWY_STATIC_CONSTEXPR size_t m_padded_output_size{pad_up(affine_t::output_size_v, m_output_lanes)};
-            HWY_STATIC_CONSTEXPR size_t m_output_padding{m_padded_output_size - affine_t::output_size_v};
-            HWY_STATIC_CONSTEXPR size_t m_blocks{m_padded_output_size / m_output_lanes};
-
-            using weights_extents_t = md::extents<size_t,
-                                                  HWY_CONSTEXPR_EXT(m_blocks),
-                                                  HWY_CONSTEXPR_EXT(m_chunks),
-                                                  unroll,
-                                                  HWY_CONSTEXPR_EXT(hn::Lanes(Dw()))>;
-            using weights_t         = md::mdspan<const weight_t, weights_extents_t>;
-
-            using biases_extents_t =
-                md::extents<size_t, HWY_CONSTEXPR_EXT(m_blocks), HWY_CONSTEXPR_EXT(m_output_lanes)>;
-            using biases_t = md::mdspan<const bias_t, biases_extents_t>;
-
-            using input_view_extents_t  = md::extents<size_t, HWY_CONSTEXPR_EXT(m_chunks), unroll, pack>;
-            using output_view_extents_t = biases_extents_t;
-
-            static constexpr input_view_extents_t      m_input_view_extents{m_chunks, unroll, pack};
-            HWY_STATIC_CONSTEXPR output_view_extents_t m_output_view_extents{m_blocks, m_output_lanes};
-
-            [[nodiscard]] std::string
-            name() const noexcept override {
-                return fmt::format("simd-column-major,target={},unroll={},operation={}",
-                                   hwy::TargetName(HWY_TARGET),
-                                   unroll,
-                                   (cfg.operation == AffineOperation::SumOfMulQuadAdd ? "VNNI" : "fallback"));
-            }
-
-            [[nodiscard]] size_t
-            input_padding() const noexcept override {
-                return m_input_padding;
-            }
-
-            [[nodiscard]] size_t
-            output_padding() const noexcept override {
-                return m_output_padding;
-            }
-
-            [[nodiscard]] static Vout
-            dot(const Vin a, const Vw b, const Vout acc) noexcept {
-                if constexpr (cfg.operation == AffineOperation::SumOfMulQuadAdd) {
-                    return hn::SumOfMulQuadAccumulate(Dout(), a, b, acc);
-                } else if constexpr (cfg.operation == AffineOperation::MulPairwiseAdd) {
-                    using Dhalf      = hn::RepartitionToNarrow<Dout>;
-                    using Vhalf      = hn::VFromD<Dhalf>;
-                    const Vhalf sum0 = hn::SatWidenMulPairwiseAdd(Dhalf(), a, b);
-                    const Vout  sum1 = hn::WidenMulPairwiseAdd(Dout(), sum0, hn::Set(Dhalf(), 1));
-                    return hn::Add(acc, sum1);
-                }
-                HEDLEY_UNREACHABLE();
-            }
-
-            explicit Kernel(const std::shared_ptr<layer_t>& l) noexcept
-                : base_t(l), m_weights_data(m_padded_input_size * m_padded_output_size),
-                  m_biases_data(m_padded_output_size),
-                  m_weights(std::data(m_weights_data), m_blocks, m_chunks, unroll, hn::Lanes(Dw())),
-                  m_biases(std::data(m_biases_data), m_blocks, m_output_lanes) {
-                const matrix::MatrixView w{
-                    std::data(layer().weights()), affine_t::output_size_v, affine_t::input_size_v};
-                const auto w_t0 = pad(w, m_output_padding, m_input_padding);
-                const auto w_t1 = tile_cols(w_t0, pack);
-                const auto w_t2 = tile_cols(w_t1, m_input_lanes);
-
-                const matrix::MatrixView b{std::data(layer().biases()), affine_t::output_size_v, 1};
-                const auto               b_t0 = pad(b, m_output_padding, 0);
-
-                materialize(w_t2, std::data(m_weights_data));
-                materialize(b_t0, std::data(m_biases_data));
-            }
-
-            void
-            forward(const input_t* HWY_RESTRICT in_ptr, output_t* HWY_RESTRICT out_ptr) const noexcept override {
-                md::mdspan input{in_ptr, m_input_view_extents};
-                md::mdspan output{out_ptr, m_output_view_extents};
-
-                DECLARE_REG_BANK(weights_t::static_extent(2), Vout);
-                for (extent_type b = 0; b < m_weights.extent(0); ++b) {
-                    for (size_t u = 0; u < m_weights.extent(2); ++u) {
-                        *regs[u] = hn::Zero(Dout());
-                    }
-                    *regs[0] = hn::Load(Dout(), &MD_ACCESS(m_biases, b, 0));
-                    for (extent_type c = 0; c < m_weights.extent(1); ++c) {
-                        for (size_t u = 0; u < m_weights.extent(2); ++u) {
-                            packed_type packed{0};
-                            std::memcpy(&packed, &MD_ACCESS(input, c, u, 0), sizeof(packed_type)); // cast is UB
-                            auto in  = hn::Set(Dpacked(), packed);
-                            *regs[u] = dot(
-                                hn::BitCast(Din(), in), hn::Load(Dw(), &MD_ACCESS(m_weights, b, c, u, 0)), *regs[u]);
-                        }
-                    }
-                    constexpr_for<0, std::countr_zero(weights_t::static_extent(2))>([&](auto i) {
-                        constexpr auto off =  size_t{1} << i;
-                        constexpr_for<0, weights_t::static_extent(2), 2 * off>(
-                            [&](auto j) { *regs[j] = hn::Add(*regs[j], *regs[j + off]); });
-                    });
-                    hn::Store(*regs[0], Dout(), &MD_ACCESS(output, b, 0));
-                }
-            }
-
-          private:
-            hwy::AlignedVector<weight_t> m_weights_data;
-            hwy::AlignedVector<output_t> m_biases_data;
-            weights_t                    m_weights;
-            biases_t                     m_biases;
-        };
-
-        template <typename InT, size_t IS, typename OutT, size_t OS, typename WT, typename BT, AffineSimdRowMaj cfg>
-            requires(std::is_same_v<AffineSimdRowMaj, decltype(cfg)> &&
-                     std::is_same_v<std::tuple<InT, OutT, WT, BT>, std::tuple<uint8_t, int32_t, int8_t, int32_t>> &&
-                     is_power_of_two(cfg.unroll))
-        struct Kernel<Affine<InT, IS, OutT, OS, WT, BT>, cfg> final : Affine<InT, IS, OutT, OS, WT, BT>::ikernel_t {
-            using affine_t = Affine<InT, IS, OutT, OS, WT, BT>;
-            using layer_t  = affine_t::layer_t;
-            using base_t   = affine_t::ikernel_t;
-
-            using base_t::base_t;
-            using base_t::layer;
-
-            using weight_t = affine_t::weight_t;
-            using bias_t   = affine_t::bias_t;
-            using input_t  = affine_t::input_t;
-            using output_t = affine_t::output_t;
-
-            static constexpr extent_type unroll{cfg.unroll};
-
-            using Dw      = hn::ScalableTag<weight_t>;
-            using Din     = hn::ScalableTag<input_t>;
-            using Dpacked = hn::RepartitionToWideX2<Din>;
-            using Dout    = hn::ScalableTag<output_t>;
-            using Vw      = hn::VFromD<Dw>;
-            using Vin     = hn::VFromD<Din>;
-            using Vpacked = hn::VFromD<Dpacked>;
-            using Vout    = hn::VFromD<Dout>;
-
-            using packed_type = hn::TFromD<Dpacked>;
-
-            HWY_STATIC_CONSTEXPR size_t m_input_lanes{hn::Lanes(Din())};
-            HWY_STATIC_CONSTEXPR size_t m_output_lanes{hn::Lanes(Dout())};
-            HWY_STATIC_CONSTEXPR size_t m_padded_input_size{pad_up(affine_t::input_size_v, m_input_lanes)};
-            HWY_STATIC_CONSTEXPR size_t m_input_padding{m_padded_input_size - affine_t::input_size_v};
-            HWY_STATIC_CONSTEXPR size_t m_chunks{m_padded_input_size / m_input_lanes};
-            static constexpr size_t     m_padded_output_size{pad_up(affine_t::output_size_v, unroll)};
-            static constexpr size_t     m_output_padding{m_padded_output_size - affine_t::output_size_v};
-            static constexpr size_t     m_blocks{m_padded_output_size / unroll};
-
-            using weights_extents_t =
-                md::extents<size_t, m_blocks, HWY_CONSTEXPR_EXT(m_chunks), unroll, HWY_CONSTEXPR_EXT(hn::Lanes(Dw()))>;
-            using weights_t = md::mdspan<const weight_t, weights_extents_t>;
-
-            using biases_extents_t = md::extents<size_t, m_blocks, unroll>;
-            using biases_t         = md::mdspan<const bias_t, biases_extents_t>;
-
-            using input_view_extents_t =
-                md::extents<size_t, HWY_CONSTEXPR_EXT(m_chunks), HWY_CONSTEXPR_EXT(m_input_lanes)>;
-            using output_view_extents_t = biases_extents_t;
-
-            HWY_STATIC_CONSTEXPR input_view_extents_t m_input_view_extents{m_chunks, m_input_lanes};
-            static constexpr output_view_extents_t    m_output_view_extents{m_blocks, unroll};
-
-            [[nodiscard]] std::string
-            name() const noexcept override {
-                return fmt::format("simd-row-major,target={},unroll={},operation={}",
-                                   hwy::TargetName(HWY_TARGET),
-                                   unroll,
-                                   (cfg.operation == AffineOperation::SumOfMulQuadAdd ? "VNNI" : "fallback"));
-            }
-
-            [[nodiscard]] size_t
-            input_padding() const noexcept override {
-                return m_input_padding;
-            }
-
-            [[nodiscard]] size_t
-            output_padding() const noexcept override {
-                return m_output_padding;
-            }
-
-            [[nodiscard]] static Vout
-            dot(const Vin a, const Vw b, const Vout acc) noexcept {
-                if constexpr (cfg.operation == AffineOperation::SumOfMulQuadAdd) {
-                    return hn::SumOfMulQuadAccumulate(Dout(), a, b, acc);
-                } else if constexpr (cfg.operation == AffineOperation::MulPairwiseAdd) {
-                    using Dhalf      = hn::RepartitionToNarrow<Dout>;
-                    using Vhalf      = hn::VFromD<Dhalf>;
-                    const Vhalf sum0 = hn::SatWidenMulPairwiseAdd(Dhalf(), a, b);
-                    const Vout  sum1 = hn::WidenMulPairwiseAdd(Dout(), sum0, hn::Set(Dhalf(), 1));
-                    return hn::Add(acc, sum1);
-                }
-                HEDLEY_UNREACHABLE();
-            }
-
-            explicit Kernel(const std::shared_ptr<layer_t>& l) noexcept
-                : base_t(l), m_weights_data(m_padded_input_size * m_padded_output_size),
-                  m_biases_data(m_padded_output_size),
-
-                  m_weights(std::data(m_weights_data), m_blocks, m_chunks, unroll, hn::Lanes(Dw())),
-                  m_biases(std::data(m_biases_data), m_blocks, unroll) {
-                const matrix::MatrixView w{
-                    std::data(layer().weights()), affine_t::output_size_v, affine_t::input_size_v};
-                const auto w_t0 = pad(w, m_output_padding, m_input_padding);
-                const auto w_t1 = tile_cols(w_t0, m_input_lanes);
-                const auto w_t2 = hsplit(w_t1, m_blocks);
-
-                const matrix::MatrixView b{std::data(layer().biases()), affine_t::output_size_v, 1};
-                const auto               b_t0 = pad(b, m_output_padding, 0);
-
-                materialize(w_t2, std::data(m_weights_data));
-                materialize(b_t0, std::data(m_biases_data));
-            }
-
-            void
-            forward(const input_t* HWY_RESTRICT in_ptr, output_t* HWY_RESTRICT out_ptr) const noexcept override {
-                md::mdspan input{in_ptr, m_input_view_extents};
-                md::mdspan output{out_ptr, m_output_view_extents};
-
-                DECLARE_REG_BANK(weights_t::static_extent(2), Vout);
-                for (extent_type b = 0; b < m_weights.extent(0); ++b) {
-                    for (extent_type u = 0; u < m_weights.extent(2); ++u) {
-                        GET_REG(u) = hn::Zero(Dout());
-                    }
-                    for (extent_type c = 0; c < m_weights.extent(1); ++c) {
-                        auto in = hn::Load(Din(), &MD_ACCESS(input, c, 0));
-                        for (extent_type u = 0; u < m_weights.extent(2); ++u) {
-                            GET_REG(u) = dot(
-                                hn::BitCast(Din(), in), hn::Load(Dw(), &MD_ACCESS(m_weights, b, c, u, 0)), GET_REG(u));
-                        }
-                    }
-                    for (extent_type u = 0; u < m_weights.extent(2); ++u) {
-                        MD_ACCESS(output, b, u) = hn::ReduceSum(Dout(), GET_REG(u)) + MD_ACCESS(m_biases, b, u);
-                    }
-                }
-            }
-
-          private:
-            hwy::AlignedVector<weight_t> m_weights_data;
-            hwy::AlignedVector<bias_t>   m_biases_data;
-            weights_t                    m_weights;
-            biases_t                     m_biases;
-        };
-
+inline void advise_hugepages([[maybe_unused]] void* ptr, [[maybe_unused]] const Usize bytes) noexcept {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    madvise(ptr, bytes, MADV_HUGEPAGE);
 #endif
+}
 
-    } // namespace HWY_NAMESPACE
-} // namespace chepp::nnue::layers
+// Column major: each output lane accumulates one output; inputs are broadcast 4 bytes (one i32) at a time.
+template <IsU8I8Affine Op, AffineSimdColMaj cfg>
+    requires(is_power_of_two(cfg.unroll) && cfg.unroll <= 32)
+struct KernelDef<Op, cfg> final : Kernel<Op> {
+    using Input  = Op::Input;
+    using Output = Op::Output;
+    using Weight = Op::Weight;
+    using Bias   = Op::Bias;
+
+    static constexpr Usize unroll{cfg.unroll};
+    static constexpr Usize pack{sizeof(Output) / sizeof(Input)};
+
+    using Dw      = hn::ScalableTag<Weight>;
+    using Din     = hn::ScalableTag<Input>;
+    using Dpacked = hn::RepartitionToWideX2<Din>;
+    using Dout    = hn::ScalableTag<Output>;
+    using Vout    = hn::VFromD<Dout>;
+    using Packed  = hn::TFromD<Dpacked>;
+
+    HWY_STATIC_CONSTEXPR Usize input_lanes{hn::Lanes(Din())};
+    HWY_STATIC_CONSTEXPR Usize output_lanes{hn::Lanes(Dout())};
+    HWY_STATIC_CONSTEXPR Usize weight_lanes{hn::Lanes(Dw())};
+    static constexpr Usize     padded_input_size{pad_up(Op::input_size, pack * unroll)};
+    static constexpr Usize     m_input_padding{padded_input_size - Op::input_size};
+    static constexpr Usize     chunks{padded_input_size / (pack * unroll)};
+    HWY_STATIC_CONSTEXPR Usize padded_output_size{pad_up(Op::output_size, output_lanes)};
+    HWY_STATIC_CONSTEXPR Usize m_output_padding{padded_output_size - Op::output_size};
+    HWY_STATIC_CONSTEXPR Usize blocks{padded_output_size / output_lanes};
+
+    // [block][chunk][unroll][weight lane]
+    using WeightsExt =
+        md::extents<Usize, HWY_CONSTEXPR_EXT(blocks), chunks, unroll, HWY_CONSTEXPR_EXT(hn::Lanes(Dw()))>;
+    using Weights = md::mdspan<const Weight, WeightsExt>;
+    // [block][output lane]
+    using BiasesExt = md::extents<Usize, HWY_CONSTEXPR_EXT(blocks), HWY_CONSTEXPR_EXT(output_lanes)>;
+    using Biases    = md::mdspan<const Bias, BiasesExt>;
+
+    using InputExt  = md::extents<Usize, chunks, unroll, pack>;
+    using OutputExt = BiasesExt;
+
+    static constexpr InputExt       input_ext{};
+    HWY_STATIC_CONSTEXPR OutputExt  output_ext{blocks, output_lanes};
+    HWY_STATIC_CONSTEXPR WeightsExt weights_ext{blocks, chunks, unroll, weight_lanes};
+
+    explicit KernelDef(const Layer<Op>& l) noexcept
+        : m_weights_data(padded_input_size * padded_output_size), m_biases_data(padded_output_size),
+          m_weights(m_weights_data.data(), weights_ext), m_biases(m_biases_data.data(), output_ext) {
+        const matrix::MatrixView w{l.weights().data(), Op::output_size, Op::input_size};
+        const auto               w_t0 = pad(w, m_output_padding, m_input_padding);
+        const auto               w_t1 = tile_cols(w_t0, pack);
+        const auto               w_t2 = tile_cols(w_t1, input_lanes);
+
+        const matrix::MatrixView b{l.biases().data(), Op::output_size, 1};
+
+        materialize(w_t2, m_weights_data.data());
+        materialize(pad(b, m_output_padding, 0), m_biases_data.data());
+
+        advise_hugepages(m_weights_data.data(), m_weights_data.size() * sizeof(Weight));
+    }
+
+    [[nodiscard]] std::string name() const noexcept override {
+        return fmt::format("simd-column-major,target={},unroll={},operation={}",
+                           hwy::TargetName(HWY_TARGET),
+                           unroll,
+                           cfg.operation == AffineOperation::SumOfMulQuadAdd ? "SumOfMulQuad" : "MulPairwise");
+    }
+
+    [[nodiscard]] Usize input_padding() const noexcept override { return m_input_padding; }
+    [[nodiscard]] Usize output_padding() const noexcept override { return m_output_padding; }
+
+    void forward(const Input* const HWY_RESTRICT in_ptr, Output* const HWY_RESTRICT out_ptr) const noexcept override {
+        md::mdspan<const Input, InputExt> in{in_ptr, input_ext};
+        md::mdspan<Output, OutputExt>     out{out_ptr, output_ext};
+
+        DECLARE_REG_BANK(unroll, Vout)
+        for (Usize b = 0; b < m_weights.extent(0); ++b) {
+            for (Usize u = 0; u < unroll; ++u) {
+                *regs[u] = hn::Zero(Dout());
+            }
+            *regs[0] = hn::Load(Dout(), &MD_ACCESS(m_biases, b, 0));
+            for (Usize c = 0; c < chunks; ++c) {
+                for (Usize u = 0; u < unroll; ++u) {
+                    Packed packed{0};
+                    std::memcpy(&packed, &MD_ACCESS(in, c, u, 0), sizeof(Packed));
+                    const auto broadcast = hn::BitCast(Din(), hn::Set(Dpacked(), packed));
+                    const auto w         = hn::Load(Dw(), &MD_ACCESS(m_weights, b, c, u, 0));
+                    *regs[u]             = affine_dot<cfg.operation>(Dout(), broadcast, w, *regs[u]);
+                }
+            }
+            tree_reduce<0>(regs);
+            hn::Store(*regs[0], Dout(), &MD_ACCESS(out, b, 0));
+        }
+    }
+
+  private:
+    template <Usize Level, class V, Usize N>
+    HWY_INLINE static void tree_reduce(std::span<V*, N> regs) noexcept {
+        if constexpr (N > 1) {
+            constexpr Usize off  = Usize{1} << Level;
+            constexpr Usize step = 2 * off;
+            for (Usize j = 0; j + off < N; j += step) {
+                *regs[j] = hn::Add(*regs[j], *regs[j + off]);
+            }
+            if constexpr (step < N) {
+                tree_reduce<Level + 1>(regs);
+            }
+        }
+    }
+
+    hwy::AlignedVector<Weight> m_weights_data;
+    hwy::AlignedVector<Bias>   m_biases_data;
+    Weights                    m_weights;
+    Biases                     m_biases;
+};
+
+// Row major: `unroll` outputs at a time, each a full-width dot product reduced at the end.
+template <IsU8I8Affine Op, AffineSimdRowMaj cfg>
+    requires(is_power_of_two(cfg.unroll) && cfg.unroll <= 32)
+struct KernelDef<Op, cfg> final : Kernel<Op> {
+    using Input  = Op::Input;
+    using Output = Op::Output;
+    using Weight = Op::Weight;
+    using Bias   = Op::Bias;
+
+    static constexpr Usize unroll{cfg.unroll};
+
+    using Dw   = hn::ScalableTag<Weight>;
+    using Din  = hn::ScalableTag<Input>;
+    using Dout = hn::ScalableTag<Output>;
+    using Vout = hn::VFromD<Dout>;
+
+    HWY_STATIC_CONSTEXPR Usize input_lanes{hn::Lanes(Din())};
+    HWY_STATIC_CONSTEXPR Usize weight_lanes{hn::Lanes(Dw())};
+    HWY_STATIC_CONSTEXPR Usize padded_input_size{pad_up(Op::input_size, input_lanes)};
+    HWY_STATIC_CONSTEXPR Usize m_input_padding{padded_input_size - Op::input_size};
+    HWY_STATIC_CONSTEXPR Usize chunks{padded_input_size / input_lanes};
+    static constexpr Usize     padded_output_size{pad_up(Op::output_size, unroll)};
+    static constexpr Usize     m_output_padding{padded_output_size - Op::output_size};
+    static constexpr Usize     blocks{padded_output_size / unroll};
+
+    // [block][chunk][unroll][weight lane]
+    using WeightsExt = md::extents<Usize, blocks, HWY_CONSTEXPR_EXT(chunks), unroll, HWY_CONSTEXPR_EXT(hn::Lanes(Dw()))>;
+    using Weights    = md::mdspan<const Weight, WeightsExt>;
+    using BiasesExt  = md::extents<Usize, blocks, unroll>;
+    using Biases     = md::mdspan<const Bias, BiasesExt>;
+
+    using InputExt  = md::extents<Usize, HWY_CONSTEXPR_EXT(chunks), HWY_CONSTEXPR_EXT(input_lanes)>;
+    using OutputExt = BiasesExt;
+
+    HWY_STATIC_CONSTEXPR InputExt   input_ext{chunks, input_lanes};
+    static constexpr OutputExt      output_ext{};
+    HWY_STATIC_CONSTEXPR WeightsExt weights_ext{blocks, chunks, unroll, weight_lanes};
+
+    explicit KernelDef(const Layer<Op>& l) noexcept
+        : m_weights_data(padded_input_size * padded_output_size), m_biases_data(padded_output_size),
+          m_weights(m_weights_data.data(), weights_ext), m_biases(m_biases_data.data(), output_ext) {
+        const matrix::MatrixView w{l.weights().data(), Op::output_size, Op::input_size};
+        const auto               w_t0 = pad(w, m_output_padding, m_input_padding);
+        const auto               w_t1 = tile_cols(w_t0, input_lanes);
+        const auto               w_t2 = hsplit(w_t1, blocks);
+
+        const matrix::MatrixView b{l.biases().data(), Op::output_size, 1};
+
+        materialize(w_t2, m_weights_data.data());
+        materialize(pad(b, m_output_padding, 0), m_biases_data.data());
+    }
+
+    [[nodiscard]] std::string name() const noexcept override {
+        return fmt::format("simd-row-major,target={},unroll={},operation={}",
+                           hwy::TargetName(HWY_TARGET),
+                           unroll,
+                           cfg.operation == AffineOperation::SumOfMulQuadAdd ? "SumOfMulQuad" : "MulPairwise");
+    }
+
+    [[nodiscard]] Usize input_padding() const noexcept override { return m_input_padding; }
+    [[nodiscard]] Usize output_padding() const noexcept override { return m_output_padding; }
+
+    void forward(const Input* const HWY_RESTRICT in_ptr, Output* const HWY_RESTRICT out_ptr) const noexcept override {
+        md::mdspan<const Input, InputExt> in{in_ptr, input_ext};
+        md::mdspan<Output, OutputExt>     out{out_ptr, output_ext};
+
+        DECLARE_REG_BANK(unroll, Vout)
+        for (Usize b = 0; b < blocks; ++b) {
+            for (Usize u = 0; u < unroll; ++u) {
+                *regs[u] = hn::Zero(Dout());
+            }
+            for (Usize c = 0; c < m_weights.extent(1); ++c) {
+                const auto x = hn::Load(Din(), &MD_ACCESS(in, c, 0));
+                for (Usize u = 0; u < unroll; ++u) {
+                    const auto w = hn::Load(Dw(), &MD_ACCESS(m_weights, b, c, u, 0));
+                    *regs[u]     = affine_dot<cfg.operation>(Dout(), x, w, *regs[u]);
+                }
+            }
+            for (Usize u = 0; u < unroll; ++u) {
+                MD_ACCESS(out, b, u) = hn::ReduceSum(Dout(), *regs[u]) + MD_ACCESS(m_biases, b, u);
+            }
+        }
+    }
+
+  private:
+    hwy::AlignedVector<Weight> m_weights_data;
+    hwy::AlignedVector<Bias>   m_biases_data;
+    Weights                    m_weights;
+    Biases                     m_biases;
+};
+
+#endif // HWY_TARGET != HWY_SCALAR
+
+} // namespace chepp::nnue::layers::HWY_NAMESPACE
 HWY_AFTER_NAMESPACE();
 
 #endif

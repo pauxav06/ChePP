@@ -37,6 +37,10 @@
 #include <bit>
 #include <stdint.h>
 
+inline unsigned popcount(uint64_t x) {
+    return static_cast<unsigned>(std::popcount(x));
+}
+
 #define TB_CUSTOM_POP_COUNT(x) std::popcount(x)
 
 /*

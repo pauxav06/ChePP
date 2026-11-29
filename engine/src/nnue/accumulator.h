@@ -1,117 +1,85 @@
 #ifndef CHEPP_NNUE_ACCUMULATOR_H
 #define CHEPP_NNUE_ACCUMULATOR_H
 
-#include "layer_base.h"
-#include "utils.h"
+#include "layer.h"
 
-#include <hwy/aligned_allocator.h>
+#include <limits>
+#include <span>
+#include <string>
 
 namespace chepp::nnue::layers {
-    template <typename IdxT, size_t IS, typename T, size_t OS>
-        requires(std::is_unsigned_v<IdxT> && std::numeric_limits<IdxT>::max() >= IS)
-    struct Accumulator {
-        using index_t = IdxT;
-        using value_t = T;
 
-        static constexpr size_t input_size_v  = IS;
-        static constexpr size_t output_size_v = OS;
+// Sparse input layer: out = biases + sum(weights[i]) for each active feature index i.
+// Weights are stored input-major: weights[input][output].
+template <typename IdxT, Usize IS, typename T, Usize OS>
+    requires(std::is_integral_v<IdxT> && std::is_unsigned_v<IdxT> && std::is_integral_v<T> &&
+             std::numeric_limits<IdxT>::max() >= IS)
+struct Accumulator {
+    using Index = IdxT;
+    using Value = T;
 
-        struct IExecutable {
-            virtual ~IExecutable() = default;
+    static constexpr Usize input_size   = IS;
+    static constexpr Usize output_size  = OS;
+    static constexpr Usize weights_size = input_size * output_size;
+    static constexpr Usize biases_size  = output_size;
+};
 
-            virtual void
-            forward(const index_t*, size_t, value_t*) const noexcept = 0;
+template <typename>
+struct is_accumulator : std::false_type {};
 
-            virtual void
-            forward_incremental(
-                const value_t*, const index_t*, size_t, const index_t*, size_t, value_t*) const noexcept = 0;
+template <typename IdxT, Usize IS, typename T, Usize OS>
+struct is_accumulator<Accumulator<IdxT, IS, T, OS>> : std::true_type {};
 
-            [[nodiscard]] virtual size_t
-            padding() const noexcept {
-                return size_t{0};
-            }
-        };
+template <typename T>
+concept IsAccumulator = is_accumulator<T>::value;
 
-        using iexecutable_t = IExecutable;
-        using ikernel_t     = IKernelBase<Accumulator>;
+template <IsAccumulator Op>
+struct Layer<Op> {
+    using Value = Op::Value;
 
-        struct Layer final : ILayerBase<Accumulator> {
-            template <std::ranges::range WR, std::ranges::range BR>
-            explicit Layer(WR&& weights, BR&& biases) noexcept
-                : m_weights(std::ranges::begin(weights), std::ranges::end(weights)),
-                  m_biases(std::ranges::begin(biases), std::ranges::end(biases)) {
-                HWY_ASSERT(m_weights.size() == input_size_v * output_size_v);
-                HWY_ASSERT(m_biases.size() == output_size_v);
-            }
+    virtual ~Layer() = default;
 
-            [[nodiscard]] std::string
-            name() const noexcept override {
-                return fmt::format(
-                    "name=Accumulator,input-type={},output-type={}", type_name_v<value_t>, type_name_v<value_t>);
-            }
+    [[nodiscard]] virtual tl::expected<Usize, std::string> load(std::span<const U8> bytes) noexcept = 0;
+    [[nodiscard]] virtual std::string                      name() const noexcept                    = 0;
+    [[nodiscard]] virtual std::span<const Value>           weights() const noexcept                 = 0;
+    [[nodiscard]] virtual std::span<const Value>           biases() const noexcept                  = 0;
+};
 
-            [[nodiscard]] closure_type
-            make_benchmark_closure(const std::shared_ptr<const ikernel_t>& kernel) const noexcept override {
-                hwy::AlignedVector<index_t> inputs(std::max(static_cast<size_t>(bit::get_msb(input_size_v)), size_t{1}));
-                std::iota(inputs.begin(), inputs.end(), static_cast<index_t>(0));
-                hwy::AlignedVector<value_t> outputs(output_size_v + kernel->padding());
-                size_t repetitions = std::max(size_t{128000} / (inputs.size() * output_size_v), size_t{1});
+template <IsAccumulator Op>
+struct Kernel<Op> {
+    using Value = Op::Value;
+    using Index = Op::Index;
 
-                return [=](hwy::FuncInput) mutable -> hwy::FuncOutput {
-                    volatile hwy::FuncOutput out = hwy::Unpredictable1();
-                    for (size_t i{0}; i < repetitions; ++i) {
-                        kernel->forward(std::data(inputs), std::size(inputs), std::data(outputs));
-                        out += static_cast<hwy::FuncOutput>(outputs.back());
-                    }
-                    return out;
-                };
-            }
+    virtual ~Kernel() = default;
 
-            [[nodiscard]] HWY_INLINE std::span<const value_t>
-                                     weights() const noexcept {
-                return m_weights;
-            }
+    [[nodiscard]] virtual std::string name() const noexcept = 0;
 
-            [[nodiscard]] HWY_INLINE std::span<const value_t>
-                                     biases() const noexcept {
-                return m_biases;
-            }
+    virtual void forward(const Index* idx, Usize n_idx, Value* out) const noexcept = 0;
 
-          private:
-            hwy::AlignedVector<value_t> m_weights;
-            hwy::AlignedVector<value_t> m_biases;
-        };
+    virtual void forward_incremental(const Value* in,
+                                     const Index* added,
+                                     Usize        n_added,
+                                     const Index* removed,
+                                     Usize        n_removed,
+                                     Value*       out) const noexcept = 0;
 
-        template <std::input_or_output_iterator It>
-        static std::shared_ptr<Layer>
-        make_layer(It& begin, const It& end) noexcept {
-            auto w_begin = reinterpret_cast<const value_t*>(&*begin);
-            HWY_ASSERT(read_n<value_t>(begin, end, input_size_v * output_size_v));
-            std::span<const value_t> w{w_begin, input_size_v * output_size_v};
-            auto                     b_begin = reinterpret_cast<const value_t*>(&*begin);
-            HWY_ASSERT(read_n<value_t>(begin, end, output_size_v));
-            std::span<const value_t> b{b_begin, output_size_v};
-            return std::make_shared<Layer>(w, b);
-        }
+    // Extra elements the kernel may read/write past `output_size` in `in` / `out`.
+    [[nodiscard]] virtual Usize padding() const noexcept = 0;
+};
 
-        using layer_t = Layer;
-    };
+struct AccumulatorSimdConfig {
+    Usize unroll{};
 
-    struct AccumulatorSimd {
-        size_t unroll;
-
-        bool
-        operator==(const AccumulatorSimd&) const = default;
-    };
+    constexpr bool operator==(const AccumulatorSimdConfig&) const noexcept = default;
+};
 
 } // namespace chepp::nnue::layers
 
 template <>
-struct std::hash<chepp::nnue::layers::AccumulatorSimd> {
-    size_t
-    operator()(const chepp::nnue::layers::AccumulatorSimd& cfg) const noexcept {
+struct std::hash<chepp::nnue::layers::AccumulatorSimdConfig> {
+    std::size_t operator()(const chepp::nnue::layers::AccumulatorSimdConfig& cfg) const noexcept {
         return cfg.unroll;
     }
 };
 
-#endif // UNTITLED3_AFFINE_SPARSE_H
+#endif // CHEPP_NNUE_ACCUMULATOR_H

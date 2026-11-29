@@ -4,6 +4,7 @@
 #include "expected.h"
 #include "format.h"
 #include "span.h"
+#include "ranges.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -11,10 +12,16 @@
 #include <string_view>
 #include <type_traits>
 #include <vector>
+#include <iostream>
+#include <cstdlib>
 
 #include <functional>
 #include <hedley.h>
 #include <bit>
+
+#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>
+#endif
 
 namespace chepp::utils {
     template <typename T>
@@ -117,53 +124,82 @@ namespace chepp::utils {
         }
     }
 
+    template <int Begin, int End, int Step = 1, typename Func, std::size_t... Is>
+    HEDLEY_ALWAYS_INLINE constexpr void
+    constexpr_for_impl(Func&& f, std::index_sequence<Is...>) {
+        (f(std::integral_constant<std::size_t, Begin + Is * Step>{}), ...);
+    }
+
     template <int Begin, int End, int Step = 1, typename Func>
-        requires((End - Begin) % Step == 0)
-    HEDLEY_ALWAYS_INLINE void
+    requires ((End - Begin) % Step == 0)
+    HEDLEY_ALWAYS_INLINE constexpr void
     constexpr_for(Func&& f) {
-        [&]<std::size_t... IS>(std::integer_sequence<std::size_t, IS...>) {
-            (f(std::integral_constant<std::size_t, Begin + IS * Step>{}), ...);
-        }(std::make_integer_sequence<std::size_t, (End - Begin) / Step>{});
+        constexpr std::size_t N = (End - Begin) / Step;
+        constexpr_for_impl<Begin, End, Step>(
+            std::forward<Func>(f),
+            std::make_index_sequence<N>{}
+        );
     }
 
     template <typename Tuple, typename F, std::size_t... I>
-    constexpr void
+    HEDLEY_ALWAYS_INLINE constexpr void
     tuple_for_each_impl(Tuple&& t, F&& f, std::index_sequence<I...>) {
         (f(std::integral_constant<std::size_t, I>{}, std::get<I>(t)), ...);
     }
 
     template <typename Tuple, typename F>
-    constexpr void
+    HEDLEY_ALWAYS_INLINE constexpr void
     tuple_for_each(Tuple&& t, F&& f) {
-        auto idx_sq = std::make_index_sequence<std::tuple_size_v<std::remove_reference_t<Tuple>>>{};
-        tuple_for_each_impl(std::forward<Tuple>(t), std::forward<F>(f), idx_sq);
+        constexpr std::size_t N =
+            std::tuple_size_v<std::remove_reference_t<Tuple>>;
+
+        tuple_for_each_impl(
+            std::forward<Tuple>(t),
+            std::forward<F>(f),
+            std::make_index_sequence<N>{}
+        );
     }
 
-    template <std::size_t... Is, typename F>
-    constexpr auto
+    template <typename F, std::size_t... Is>
+    HEDLEY_ALWAYS_INLINE constexpr auto
     make_tuple_from_sequence(F&& f, std::index_sequence<Is...>) {
         return std::tuple{f(std::integral_constant<std::size_t, Is>{})...};
     }
 
     template <std::size_t N, typename F>
-    constexpr auto
+    HEDLEY_ALWAYS_INLINE constexpr auto
     make_tuple(F&& f) {
-        return make_tuple_from_sequence(std::forward<F>(f), std::make_index_sequence<N>{});
+        return make_tuple_from_sequence(
+            std::forward<F>(f),
+            std::make_index_sequence<N>{}
+        );
     }
 
-    template <std::size_t... Is, typename F>
-    constexpr auto
+    template <typename F, std::size_t... Is>
+    HEDLEY_ALWAYS_INLINE constexpr auto
     make_array_from_sequence(F&& f, std::index_sequence<Is...>) {
-        using T = decltype(f(size_t{0}));
-        return std::array<T, sizeof...(Is)>{f(Is)...};
+        using T = std::decay_t<decltype(f(std::integral_constant<std::size_t, 0>{}))>;
+        return std::array<T, sizeof...(Is)>{ f(std::integral_constant<std::size_t, Is>{})... };
     }
 
     template <std::size_t N, typename F>
-    constexpr auto
+    HEDLEY_ALWAYS_INLINE constexpr auto
     make_array(F&& f) {
-        return make_array_from_sequence(std::forward<F>(f), std::make_index_sequence<N>{});
+        return make_array_from_sequence(
+            std::forward<F>(f),
+            std::make_index_sequence<N>{}
+        );
     }
 
+    template <typename T>
+    HEDLEY_ALWAYS_INLINE void
+    prefetch([[maybe_unused]] const T* ptr) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(ptr);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_prefetch(reinterpret_cast<const char*>(ptr), _MM_HINT_T0);
+#endif
+    }
 
     // https://en.cppreference.com/w/cpp/numeric/byteswap.html
     template<std::integral T>
@@ -228,6 +264,25 @@ namespace chepp::utils {
 #define IDE 1
 #else
 #define IDE 0
+#endif
+
+[[noreturn]] HEDLEY_NEVER_INLINE inline void assert_failed(const char* expr, const char* file, int line) noexcept {
+    fmt::println(stderr, "ASSERTION FAILED [{}:{}]: {}", file, line, expr);
+    std::abort();
+}
+
+#define ASSERT(expr) \
+    do { \
+        if (HEDLEY_UNLIKELY(!(expr))) { \
+            assert_failed(#expr, __FILE__, __LINE__); \
+        } \
+    } while (0)
+
+
+#ifdef NDEBUG
+#   define DASSERT(expr) ((void)0)
+#else
+#   define DASSERT(expr) ASSERT(expr)
 #endif
 
 #endif // CHEPP_HT_H

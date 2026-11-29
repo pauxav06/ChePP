@@ -8,7 +8,6 @@
 #include <optional>
 #include <vector>
 
-#include <hwy/cache_control.h>
 
 namespace chepp {
     inline uint64_t
@@ -71,7 +70,7 @@ namespace chepp {
         void
         prefetch(const zobrist::Hash hash) const noexcept {
             const size_t idx = index(hash);
-            hwy::Prefetch(&m_table[idx]);
+            utils::prefetch(&m_table[idx]);
         }
 
         [[nodiscard]] std::optional<Entry>

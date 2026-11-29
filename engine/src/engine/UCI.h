@@ -333,7 +333,7 @@ namespace chepp {
 
       public:
         explicit UCIEngine(const bool enable_tuning = false) {
-            m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 64, 512, [this] {
+            m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 64, 8192, [this] {
                 m_tt.reset();
                 m_tt.init(m_params.hash_size);
                 fmt::println(stdout, "info string Hash {}", m_params.hash_size);
@@ -512,7 +512,7 @@ namespace chepp {
 
         void
         print_nnue() const {
-            m_handle.get()->print();
+            m_handle.print();
         }
 
         void
@@ -605,7 +605,11 @@ namespace chepp {
                 stop();
                 m_state = Terminated;
             } else if (line == "perft") {
+                auto start = std::chrono::high_resolution_clock::now();
                 perft_divide(m_pos.last(), 7);
+                auto end = std::chrono::high_resolution_clock::now();
+                auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+                fmt::println(stdout, "{} ms", diff.count());
             }
         }
 

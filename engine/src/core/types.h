@@ -14,6 +14,15 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <functional>
+
+#define SG14_INPLACE_VECTOR_THROW(x) \
+    do {\
+        fmt::println(stderr, "{}", #x);\
+        std::abort();\
+    } while (0)
+
+#include "inplace_vector.h"
 
 #include "expected.h"
 #include "hedley.h"
@@ -23,114 +32,24 @@ namespace chepp {
     using namespace std::literals;
 
     template <typename T, std::size_t N>
-    struct ArrayStack {
-        using value_type      = T;
-        using size_type       = std::size_t;
-        using difference_type = std::ptrdiff_t;
-        using reference       = T&;
-        using const_reference = const T&;
-        using iterator        = T*;
-        using const_iterator  = const T*;
+    using ArrayList = sg14::inplace_vector<T, N>;
 
-        void
-        push_back(const T& v) {
-            assert(m_size < N && "ArrayStack overflow");
-            m_data[m_size++] = v;
-        }
+    using Usize = std::size_t;
+    using U8 = std::uint8_t;
+    using U16 = std::uint16_t;
+    using U32 = std::uint32_t;
+    using U64 = std::uint64_t;
+    using Isize = std::ptrdiff_t;
+    using I8 = std::int8_t;
+    using I16 = std::int16_t;
+    using I32 = std::int32_t;
+    using I64 = std::int64_t;
 
-        reference
-        operator[](size_type i) {
-            assert(i < m_size);
-            return m_data[i];
-        }
-        const_reference
-        operator[](size_type i) const {
-            assert(i < m_size);
-            return m_data[i];
-        }
+    template <typename... T>
+    using Map = std::unordered_map<T...>;
 
-        void
-        clear() noexcept {
-            m_size = 0;
-        }
-        void
-        shrink(const size_type n) {
-            assert(n <= m_size);
-            m_size -= n;
-        }
-
-        [[nodiscard]] size_type
-        size() const noexcept {
-            return m_size;
-        }
-        [[nodiscard]] static constexpr size_type
-        capacity() noexcept {
-            return N;
-        }
-        [[nodiscard]] bool
-        empty() const noexcept {
-            return m_size == 0;
-        }
-
-        [[nodiscard]] iterator
-        begin() noexcept {
-            return m_data.data();
-        }
-        [[nodiscard]] iterator
-        end() noexcept {
-            return m_data.data() + m_size;
-        }
-        [[nodiscard]] const_iterator
-        begin() const noexcept {
-            return m_data.data();
-        }
-        [[nodiscard]] const_iterator
-        end() const noexcept {
-            return m_data.data() + m_size;
-        }
-        [[nodiscard]] const_iterator
-        cbegin() const noexcept {
-            return m_data.data();
-        }
-        [[nodiscard]] const_iterator
-        cend() const noexcept {
-            return m_data.data() + m_size;
-        }
-
-        [[nodiscard]] T*
-        data() noexcept {
-            return m_data.data();
-        }
-        [[nodiscard]] const T*
-        data() const noexcept {
-            return m_data.data();
-        }
-
-        [[nodiscard]] reference
-        front() {
-            assert(!empty());
-            return m_data[0];
-        }
-        [[nodiscard]] reference
-        back() {
-            assert(!empty());
-            return m_data[m_size - 1];
-        }
-        [[nodiscard]] const_reference
-        front() const {
-            assert(!empty());
-            return m_data[0];
-        }
-        [[nodiscard]] const_reference
-        back() const {
-            assert(!empty());
-            return m_data[m_size - 1];
-        }
-
-      protected:
-        std::array<T, N> m_data{};
-        size_type        m_size{0};
-    };
+    template <typename T>
+    using Lazy = std::function<T()>;
 
     // a custom enum of consecutive integers 0 ... N and a NONE value N + 1
     // values will wrap like integers if they go passed the NONE value
@@ -316,11 +235,11 @@ namespace chepp {
         struct range {
             iterator m_begin, m_end;
 
-            constexpr iterator
+            [[nodiscard]] constexpr iterator
             begin() const noexcept {
                 return m_begin;
             }
-            constexpr iterator
+            [[nodiscard]] constexpr iterator
             end() const noexcept {
                 return m_end;
             }
@@ -1635,7 +1554,7 @@ namespace chepp {
 template <>
 struct fmt::formatter<chepp::Fen> : fmt::formatter<std::string> {
     auto
-    format(const chepp::Fen fen, fmt::format_context& ctx) const {
+    format(const chepp::Fen& fen, fmt::format_context& ctx) const {
         using namespace chepp;
         std::string res;
         res.reserve(128);
@@ -1716,14 +1635,7 @@ namespace chepp {
 
     inline constexpr auto start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-    struct MoveList : ArrayStack<Move, MAX_MOVES> {
-        using Base = ArrayStack;
-        using Base::push_back;
-        using Base::operator[];
-        using Base::begin;
-        using Base::end;
-        using Base::size;
-    };
+    using MoveList = ArrayList<Move, MAX_MOVES>;
 
     using MoveScoreT = int;
 
@@ -1732,8 +1644,8 @@ namespace chepp {
         MoveScoreT score{};
     };
 
-    struct ScoredMoveList : ArrayStack<ScoredMove, MoveList::capacity()> {
-        using Base = ArrayStack;
+    struct ScoredMoveList : ArrayList<ScoredMove, MoveList::capacity()> {
+        using Base = ArrayList<ScoredMove, MoveList::capacity()>;
         using Base::push_back;
         using Base::operator[];
         using Base::begin;
@@ -1749,45 +1661,51 @@ namespace chepp {
         }
     };
 
-    template <typename T>
-    struct VectorHandle {
-        std::vector<T>* ptr;
+    template <typename Container>
+    struct RandomAccessHandle {
+        using container_type = std::remove_reference_t<Container>;
+        using value_type     = typename container_type::value_type;
+
+        container_type* ptr;
         uint32_t        index;
 
-        HEDLEY_ALWAYS_INLINE VectorHandle(std::vector<T>* p, const uint32_t i) : ptr(p), index(i) {
-        }
-        HEDLEY_ALWAYS_INLINE VectorHandle() : ptr(nullptr), index(0) {
-        }
+        HEDLEY_ALWAYS_INLINE
+        RandomAccessHandle(container_type* p, uint32_t i)
+            : ptr(p), index(i) {}
 
-        HEDLEY_ALWAYS_INLINE T&
+        HEDLEY_ALWAYS_INLINE
+        RandomAccessHandle()
+            : ptr(nullptr), index(0) {}
+
+        HEDLEY_ALWAYS_INLINE value_type&
         operator*() const {
             return (*ptr)[index];
         }
 
-        HEDLEY_ALWAYS_INLINE T*
+        HEDLEY_ALWAYS_INLINE value_type*
         operator->() const {
             return &(*ptr)[index];
         }
 
-        HEDLEY_ALWAYS_INLINE T&
+        HEDLEY_ALWAYS_INLINE value_type&
         operator()() const {
             return **this;
         }
 
         HEDLEY_ALWAYS_INLINE explicit operator bool() const {
-            return ptr != nullptr && index < ptr->size();
+            return ptr && index < ptr->size();
         }
 
         HEDLEY_ALWAYS_INLINE bool
-        operator==(const VectorHandle& other) const {
+        operator==(const RandomAccessHandle& other) const {
             return ptr == other.ptr && index == other.index;
         }
+
         HEDLEY_ALWAYS_INLINE bool
-        operator!=(const VectorHandle& other) const {
+        operator!=(const RandomAccessHandle& other) const {
             return !(*this == other);
         }
     };
-
     template <typename Pred1, typename Pred2>
     auto
     or_predicate(Pred1 a, Pred2 b) {

@@ -12,25 +12,6 @@
 using namespace std;
 
 namespace chepp {
-    TEST(ArrayStackTest, BasicOperations) {
-        ArrayStack<int, 4> s;
-        EXPECT_TRUE(s.empty());
-        EXPECT_EQ(s.size(), 0u);
-        s.push_back(10);
-        s.push_back(20);
-        s.push_back(30);
-        EXPECT_EQ(s.size(), 3u);
-        EXPECT_EQ(s[0], 10);
-        EXPECT_EQ(s[1], 20);
-        EXPECT_EQ(s.front(), 10);
-        EXPECT_EQ(s.back(), 30);
-
-        s.shrink(1);
-        EXPECT_EQ(s.size(), 2u);
-        EXPECT_EQ(s.back(), 20);
-        s.clear();
-        EXPECT_TRUE(s.empty());
-    }
 
     template <typename Enum>
     class EnumStringTest : public ::testing::Test {};

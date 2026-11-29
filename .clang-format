@@ -25,7 +25,7 @@ AlignConsecutiveDeclarations: true
 ColumnLimit: 120
 ConstructorInitializerIndentWidth: 4
 ContinuationIndentWidth: 4
-NamespaceIndentation: All
+NamespaceIndentation: None
 IndentCaseLabels: true
 
 # Spaces

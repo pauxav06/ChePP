@@ -75,7 +75,7 @@ namespace chepp {
                               TimeManager*                                tm,
                               TT*                                         tt,
                               const Positions&                            pos,
-                              const std::shared_ptr<nnue::Arch::Network>& network)
+                              const std::shared_ptr<nnue::Network>& network)
             : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_search_stack(pos, network) {
             init_cache();
         }
@@ -466,8 +466,8 @@ namespace chepp {
             int  score;
         };
 
-        ArrayStack<ExploredMove, MoveList::capacity()> explored_quiets;
-        ArrayStack<ExploredMove, MoveList::capacity()> explored_tacticals;
+        ArrayList<ExploredMove, MoveList::capacity()> explored_quiets;
+        ArrayList<ExploredMove, MoveList::capacity()> explored_tacticals;
 
         for (const auto [m, s] : selector) {
             if (m == ss().excluded) continue;

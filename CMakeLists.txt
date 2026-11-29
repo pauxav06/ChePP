@@ -67,6 +67,7 @@ FetchContent_Declare(
         GIT_TAG 1.4.0
 )
 FetchContent_MakeAvailable(highway)
+set_target_properties(hwy PROPERTIES SYSTEM TRUE)
 
 FetchContent_Declare(
         fathom

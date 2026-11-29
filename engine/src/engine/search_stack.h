@@ -21,7 +21,7 @@ namespace chepp {
             int   ply{};
 
             Positions::Handle    position{};
-            nnue::Arch::Network* network{};
+            nnue::Network* network{};
 
             bool is_repetition{false};
             int  static_eval{0};
@@ -40,7 +40,7 @@ namespace chepp {
             RefutationHistory* refutation_history{};
         };
 
-        explicit SearchStack(const Positions& positions, const std::shared_ptr<nnue::Arch::Network>& network)
+        explicit SearchStack(const Positions& positions, const std::shared_ptr<nnue::Network>& network)
             : m_positions(positions), m_network(network), m_nodes(std::make_unique<Node[]>(MAX_PLY)),
               m_history(std::make_unique<History>()), m_capture_history(std::make_unique<CaptureHistory>()),
               m_continuation_history(std::make_unique<ContinuationHistory>()),
@@ -126,7 +126,7 @@ namespace chepp {
         }
 
         Positions                            m_positions;
-        std::shared_ptr<nnue::Arch::Network> m_network;
+        std::shared_ptr<nnue::Network> m_network;
         std::unique_ptr<Node[]>              m_nodes;
 
         std::unique_ptr<History>             m_history{};

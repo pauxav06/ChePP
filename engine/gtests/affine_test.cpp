@@ -1,117 +1,99 @@
-#include <hwy/base.h>
+#include "affine.h"
+#include "arch.h"
+#include "registry.h"
 
-#include "hwy/nanobenchmark.h"
+#include <hwy/base.h>
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "affine_test.cpp"
-#include "hwy/foreach_target.h"
+#include <hwy/foreach_target.h>
 
-#include "hwy/highway.h"
-#include "hwy/tests/test_util-inl.h"
-
+#include <hwy/highway.h>
 #include "affine-inl.h"
 
-HWY_BEFORE_NAMESPACE();
-
-namespace chepp::nnue::layers {
-    namespace HWY_NAMESPACE {
-        namespace {
-
-            namespace hn = hwy::HWY_NAMESPACE;
-
-            using weights_type = int8_t;
-            using input_type   = uint8_t;
-            using output_type  = int32_t;
-            using bias_type    = int32_t;
-
-            template <std::size_t IS, std::size_t OS>
-            struct Test {
-                using operation_t = Affine<input_type, IS, output_type, OS, weights_type, bias_type>;
-                using layer_t     = operation_t::layer_t;
-
-                Test() {
-                    register_kernel<default_config>();
-                    register_kernel<AffineSimdColMaj{1, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdColMaj{2, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdColMaj{4, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdColMaj{8, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdColMaj{1, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdColMaj{2, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdColMaj{4, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdColMaj{8, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdRowMaj{1, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdRowMaj{2, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdRowMaj{4, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdRowMaj{8, AffineOperation::SumOfMulQuadAdd}>();
-                    register_kernel<AffineSimdRowMaj{1, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdRowMaj{2, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdRowMaj{4, AffineOperation::MulPairwiseAdd}>();
-                    register_kernel<AffineSimdRowMaj{8, AffineOperation::MulPairwiseAdd}>();
-                }
-
-                template <auto cfg>
-                void
-                register_kernel() {
-                    registery.register_kernel<operation_t, HWY_TARGET, cfg>();
-                }
-
-                void
-                inference() {
-                    using namespace hwy;
-
-                    AlignedVector<weights_type> weights(IS * OS);
-                    AlignedVector<output_type>  biases(OS);
-
-                    fill_random(weights);
-                    fill_random(biases, 0, 128);
-
-                    const auto layer   = std::make_shared<layer_t>(weights, biases);
-                    const auto kernels = registery.make_all_kernels<operation_t>(layer);
-                    const auto ref     = registery.make_kernel<operation_t>(layer, HWY_TARGET, default_config);
-
-                    for (const auto& kernel : kernels) {
-                        AlignedVector<input_type>  input(IS + kernel->input_padding());
-                        AlignedVector<output_type> output(OS + kernel->output_padding());
-
-                        fill_random(input, 0, 128);
-
-                        ref->forward(std::data(input), std::data(output));
-                        auto ref_output = output;
-                        kernel->forward(std::data(input), std::data(output));
-
-                        HWY_ASSERT_ARRAY_EQ(ref_output.data(), output.data(), OS);
-                    }
-                }
-
-                KernelRegistry registery{};
-            };
-
-            void
-            runAllTests() {
-                // Important
-                Test<2048, 16>{}.inference();
-                Test<16, 32>{}.inference();
-                Test<32, 1>{}.inference();
-
-                // Edge cases
-                Test<1, 32>{}.inference();
-                Test<1, 1>{}.inference();
-                Test<11, 11>{}.inference();
-            }
-
-        } // namespace
-    }     // namespace HWY_NAMESPACE
-} // namespace chepp::nnue::layers
-
-HWY_AFTER_NAMESPACE();
-
 #if HWY_ONCE
-namespace chepp::nnue::layers {
-    namespace {
-        HWY_BEFORE_TEST(AffineTest);
-        HWY_EXPORT_AND_TEST_P(AffineTest, runAllTests);
-        HWY_AFTER_TEST();
-    } // namespace
-} // namespace chepp::nnue::layers
-HWY_TEST_MAIN();
+
+#include "nnue_test_utils.h"
+#include "registry-inl.h"
+
+#include <algorithm>
+
+namespace chepp::nnue::test {
+namespace {
+
+using Op  = AffineOperation;
+using Col = AffineSimdColMaj;
+using Row = AffineSimdRowMaj;
+
+using OddAffine = Affine<U8, 50, I32, 7, I8, I32>;
+
+template <typename Aff>
+void check_against_scalar(const KernelRegistry& registry, const bool saturating_ok) {
+    using Input  = Aff::Input;
+    using Output = Aff::Output;
+    using Weight = Aff::Weight;
+    using Bias   = Aff::Bias;
+
+    // MulPairwiseAdd saturates i16 pairs: keep |2 * in * w| < 32768 so every kernel is exact.
+    const Weight w_max   = saturating_ok ? Weight{127} : Weight{64};
+    const Input  in_max  = saturating_ok ? Input{255} : Input{127};
+    const auto   weights = random_values<Weight>(Aff::weights_size, static_cast<Weight>(-w_max), w_max, 4);
+    const auto   biases  = random_values<Bias>(Aff::biases_size, -10000, 10000, 5);
+    const auto   layer   = load_layer<Aff>(registry, to_bytes(weights, biases));
+    ASSERT_NE(layer, nullptr);
+    const auto ref = scalar_reference(registry, *layer);
+    ASSERT_NE(ref, nullptr);
+
+    const auto          input = random_values<Input>(Aff::input_size, Input{0}, in_max, 6);
+    std::vector<Output> expected(Aff::output_size);
+    ref->forward(input.data(), expected.data());
+
+    KernelCounter counter{};
+    registry.visit_kernels(*layer, [&](const Kernel<Aff>& kernel) {
+        counter(kernel);
+        SCOPED_TRACE(kernel.name());
+
+        SimdBuffer<Input> in(Aff::input_size + kernel.input_padding());
+        std::fill(in.begin(), in.end(), Input{93});
+        std::copy(input.begin(), input.end(), in.begin());
+        SimdBuffer<Output> out(Aff::output_size + kernel.output_padding());
+        kernel.forward(in.data(), out.data());
+        ASSERT_TRUE(std::equal(expected.begin(), expected.end(), out.begin()));
+    });
+    EXPECT_GT(counter.total, 1u);
+    if (dispatch_target() != HWY_SCALAR) {
+        EXPECT_GT(counter.simd, 0u);
+    }
+}
+
+TEST(Affine, ArchKernelsMatchScalar) {
+    KernelRegistry registry{};
+    register_affine_kernels(registry);
+    check_against_scalar<arch::Aff0>(registry, false);
+    check_against_scalar<arch::Aff1>(registry, false);
+    check_against_scalar<arch::Aff2>(registry, false);
+}
+
+TEST(Affine, EdgeShapesMatchScalar) {
+    KernelRegistry registry{};
+    registry.register_kernels<OddAffine,
+                              scalar_config,
+                              Col{1, Op::SumOfMulQuadAdd},
+                              Col{2, Op::SumOfMulQuadAdd},
+                              Col{4, Op::MulPairwiseAdd},
+                              Row{1, Op::SumOfMulQuadAdd},
+                              Row{4, Op::SumOfMulQuadAdd},
+                              Row{2, Op::MulPairwiseAdd}>();
+    check_against_scalar<OddAffine>(registry, false);
+}
+
+TEST(Affine, SumOfMulQuadIsExactOnFullRange) {
+    KernelRegistry registry{};
+    registry.register_kernels<OddAffine, scalar_config, Col{2, Op::SumOfMulQuadAdd}, Row{2, Op::SumOfMulQuadAdd}>();
+    check_against_scalar<OddAffine>(registry, true);
+}
+
+} // namespace
+} // namespace chepp::nnue::test
+
 #endif // HWY_ONCE

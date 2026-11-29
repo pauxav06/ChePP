@@ -51,5 +51,4 @@ enable_lto(ChePP_core)
 target_precompile_headers(ChePP_core
         PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include/core.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/include/core-utils.h
 )

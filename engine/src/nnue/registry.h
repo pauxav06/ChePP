@@ -1,0 +1,184 @@
+#ifndef CHEPP_NNUE_REGISTRY_H
+#define CHEPP_NNUE_REGISTRY_H
+
+#include "layer.h"
+
+#include <algorithm>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <typeindex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace chepp::nnue {
+
+using namespace layers;
+
+template <typename Op>
+using KernelPtr = std::shared_ptr<const Kernel<Op>>;
+
+template <typename Op>
+using LayerPtr = std::unique_ptr<Layer<Op>>;
+
+class KernelRegistry {
+  public:
+    template <typename Op>
+    using KernelFactory = std::unique_ptr<Kernel<Op>> (*)(const Layer<Op>&) noexcept;
+
+    template <typename Op>
+    using LayerFactory = std::unique_ptr<Layer<Op>> (*)() noexcept;
+
+    template <typename Op>
+    using BenchmarkFn = double (*)(const Kernel<Op>&) noexcept;
+
+    template <typename Op>
+    [[nodiscard]] LayerPtr<Op> make_layer() const noexcept {
+        std::scoped_lock lock{m_mtx};
+        const auto*      e = find<Op>();
+        return e ? e->make_layer() : nullptr;
+    }
+
+    template <typename Op, typename Cfg>
+    [[nodiscard]] KernelPtr<Op> make_kernel(const Layer<Op>& layer, const HwyTarget target, const Cfg& cfg) const
+        noexcept {
+        const RuntimeValue key{cfg};
+        KernelFactory<Op>  factory{};
+        {
+            std::scoped_lock lock{m_mtx};
+            if (const auto* e = find<Op>()) {
+                factory = e->find(target, key);
+            }
+        }
+        return factory ? KernelPtr<Op>{factory(layer)} : nullptr;
+    }
+
+    template <typename Op>
+    [[nodiscard]] KernelPtr<Op> make_default_kernel(const Layer<Op>& layer) const noexcept {
+        KernelFactory<Op> factory{};
+        {
+            std::scoped_lock lock{m_mtx};
+            if (const auto* e = find<Op>()) {
+                const auto target = dispatch_target();
+                if (e->default_config) {
+                    factory = e->find(target, *e->default_config);
+                }
+                if (!factory) {
+                    factory = e->find(target, RuntimeValue{scalar_config});
+                }
+            }
+        }
+        return factory ? KernelPtr<Op>{factory(layer)} : nullptr;
+    }
+
+    template <typename Op>
+    [[nodiscard]] std::vector<KernelPtr<Op>> make_all_kernels(const Layer<Op>& layer,
+                                                              const HwyTarget  targets = ~HwyTarget{0}) const
+        noexcept {
+        std::vector<KernelPtr<Op>> res{};
+        for (const auto factory : factories<Op>(targets)) {
+            res.emplace_back(factory(layer));
+        }
+        return res;
+    }
+
+    template <typename Op, typename F>
+    void visit_kernels(const Layer<Op>& layer, F&& f, const HwyTarget targets = ~HwyTarget{0}) const noexcept {
+        for (const auto factory : factories<Op>(targets)) {
+            const auto kernel = factory(layer);
+            f(*kernel);
+        }
+    }
+
+    template <typename Op>
+    [[nodiscard]] KernelPtr<Op> make_best_kernel(const Layer<Op>& layer, const std::stop_token& stop_token) const
+        noexcept {
+        BenchmarkFn<Op> bench{};
+        {
+            std::scoped_lock lock{m_mtx};
+            if (const auto* e = find<Op>()) {
+                bench = e->benchmark;
+            }
+        }
+        if (!bench) {
+            return nullptr;
+        }
+        KernelPtr<Op> best{};
+        double        best_cost = 0;
+        for (const auto factory : factories<Op>(~HwyTarget{0})) {
+            if (stop_token.stop_requested()) {
+                return nullptr;
+            }
+            KernelPtr<Op> kernel{factory(layer)};
+            const double  cost = bench(*kernel);
+            if (!best || cost < best_cost) {
+                best      = std::move(kernel);
+                best_cost = cost;
+            }
+        }
+        return best;
+    }
+
+    template <typename Op, auto... cfgs>
+    void register_kernels() noexcept;
+
+    template <typename Op, HwyTarget target, auto cfg>
+    void register_kernel() noexcept;
+
+  private:
+    template <typename Op>
+    struct OpEntry {
+        LayerFactory<Op>                                                        make_layer{};
+        BenchmarkFn<Op>                                                         benchmark{};
+        std::optional<RuntimeValue>                                             default_config{};
+        Map<HwyTarget, std::vector<std::pair<RuntimeValue, KernelFactory<Op>>>> kernels{};
+
+        [[nodiscard]] KernelFactory<Op> find(const HwyTarget target, const RuntimeValue& cfg) const noexcept {
+            const auto per_target = kernels.find(target);
+            if (per_target == kernels.end()) {
+                return nullptr;
+            }
+            for (const auto& [key, factory] : per_target->second) {
+                if (key == cfg) {
+                    return factory;
+                }
+            }
+            return nullptr;
+        }
+    };
+
+    template <typename Op>
+    [[nodiscard]] const OpEntry<Op>* find() const noexcept {
+        const auto it = m_ops.find(typeid(Op));
+        return it == m_ops.end() ? nullptr : std::any_cast<OpEntry<Op>>(&it->second);
+    }
+
+    template <typename Op>
+    OpEntry<Op>& get_or_create() noexcept;
+
+    template <typename Op>
+    [[nodiscard]] std::vector<KernelFactory<Op>> factories(const HwyTarget targets) const noexcept {
+        std::scoped_lock               lock{m_mtx};
+        std::vector<KernelFactory<Op>> res{};
+        if (const auto* e = find<Op>()) {
+            const auto valid = supported_targets() & targets;
+            for (const auto& [target, per_target] : e->kernels) {
+                if ((valid & target) != 0) {
+                    for (const auto& [_, factory] : per_target) {
+                        res.push_back(factory);
+                    }
+                }
+            }
+        }
+        return res;
+    }
+
+    mutable std::mutex              m_mtx;
+    Map<std::type_index, std::any>  m_ops{};
+};
+
+} // namespace chepp::nnue
+
+#endif // CHEPP_NNUE_REGISTRY_H

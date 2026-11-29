@@ -1,9 +1,7 @@
+#include "relu.tpp"
+
+#include "macros.h"
 #include "mdspan.h"
-
-#include "relu.h"
-#include "utils.h"
-
-#include <hwy/base.h>
 
 #if defined(CHEPP_RELU_INL_H_) == defined(HWY_TARGET_TOGGLE)
 #ifdef CHEPP_RELU_INL_H_
@@ -12,162 +10,142 @@
 #define CHEPP_RELU_INL_H_
 #endif
 
-#include "layer-inl.h"
 #include <hwy/highway.h>
+#include "layer-inl.h"
 
 HWY_BEFORE_NAMESPACE();
-namespace chepp::nnue::layers {
-    namespace HWY_NAMESPACE {
-        namespace hn = hwy::HWY_NAMESPACE;
-        using namespace utils;
+namespace chepp::nnue::layers::HWY_NAMESPACE {
+namespace hn = hwy::HWY_NAMESPACE;
 
-        template <typename InT, size_t IS, typename OutT, unsigned Q, default_config_t cfg>
-            requires(std::is_same_v<default_config_t, decltype(cfg)>)
-        struct Kernel<ClippedRelu<InT, IS, OutT, Q>, cfg> final : ClippedRelu<InT, IS, OutT, Q>::ikernel_t {
-            using relu_t  = ClippedRelu<InT, IS, OutT, Q>;
-            using base_t  = relu_t::ikernel_t;
-            using layer_t = relu_t::layer_t;
+template <IsClippedRelu Op, ScalarConfig cfg>
+struct KernelDef<Op, cfg> final : Kernel<Op> {
+    using Input  = Op::Input;
+    using Output = Op::Output;
 
-            using base_t::base_t;
-            using base_t::layer;
+    explicit KernelDef(const Layer<Op>&) noexcept {}
 
-            using input_t  = relu_t::input_t;
-            using output_t = relu_t::output_t;
+    [[nodiscard]] std::string name() const noexcept override {
+        return fmt::format("scalar,target={}", hwy::TargetName(HWY_TARGET));
+    }
 
-            using input_extents_t  = md::extents<size_t, relu_t::size_v>;
-            using output_extents_t = md::extents<size_t, relu_t::size_v>;
+    [[nodiscard]] Usize input_padding() const noexcept override { return 0; }
+    [[nodiscard]] Usize output_padding() const noexcept override { return 0; }
 
-            explicit Kernel(const std::shared_ptr<layer_t>& l) noexcept : base_t(l) {} // must override because pragmas are not transitive to base
-
-            [[nodiscard]] std::string
-            name() const noexcept override {
-                return fmt::format("default,target={}", hwy::TargetName(HWY_TARGET));
+    void forward(const Input* const HWY_RESTRICT in, Output* const HWY_RESTRICT out) const noexcept override {
+        for (Usize i = 0; i < Op::size; ++i) {
+            Input val = in[i];
+            if constexpr (Op::shift != 0) {
+                val /= Op::quantize;
             }
-
-            void
-            forward(const input_t* HWY_RESTRICT input_ptr, output_t* HWY_RESTRICT output_ptr) const noexcept override {
-                md::mdspan input{input_ptr, input_extents_t{}};
-                md::mdspan output{output_ptr, output_extents_t{}};
-                for (size_t i = 0; i < input.extent(0); ++i) {
-                    input_t val = MD_ACCESS(input, i);
-                    if constexpr (relu_t::shift != 0) {
-                        val /= relu_t::quantize;
-                    }
-                    val                  = std::max(relu_t::min, val);
-                    val                  = std::min(relu_t::max, val);
-                    MD_ACCESS(output, i) = static_cast<output_t>(val);
-                }
-            }
-        };
+            out[i] = static_cast<Output>(std::clamp(val, Op::min, Op::max));
+        }
+    }
+};
 
 #if HWY_TARGET != HWY_SCALAR
 
-        template <typename InT, size_t IS, typename OutT, unsigned Q, ClippedReluSimd cfg>
-            requires(std::is_same_v<ClippedReluSimd, decltype(cfg)> && cfg.unroll * (sizeof(InT) / sizeof(OutT)) <= 32)
-        struct Kernel<ClippedRelu<InT, IS, OutT, Q>, cfg> final : ClippedRelu<InT, IS, OutT, Q>::ikernel_t {
-            using relu_t  = ClippedRelu<InT, IS, OutT, Q>;
-            using base_t  = relu_t::ikernel_t;
-            using layer_t = relu_t::layer_t;
+// Shift, then demote with signed saturation through a tree of OrderedDemote2To
+// (factor = sizeof(Input) / sizeof(Output) input vectors per output vector), then clamp at 0.
+template <IsClippedRelu Op, ClippedReluSimdConfig cfg>
+    requires(cfg.unroll >= 1 && cfg.unroll * (sizeof(typename Op::Input) / sizeof(typename Op::Output)) <= 32)
+struct KernelDef<Op, cfg> final : Kernel<Op> {
+    using Input  = Op::Input;
+    using Output = Op::Output;
 
-            using base_t::base_t;
-            using base_t::layer;
+    static constexpr Usize factor{sizeof(Input) / sizeof(Output)};
+    static constexpr Usize unroll{cfg.unroll};
 
-            using input_t  = relu_t::input_t;
-            using output_t = relu_t::output_t;
+    using Din   = hn::ScalableTag<Input>;
+    using Vin   = hn::VFromD<Din>;
+    using Dout  = hn::ScalableTag<Output>;
+    using Vout  = hn::VFromD<Dout>;
+    using Douts = hn::ScalableTag<std::make_signed_t<Output>>;
+    using Vouts = hn::VFromD<Douts>;
 
-            static constexpr extent_type factor{sizeof(input_t) / sizeof(output_t)};
-            static constexpr extent_type unroll{cfg.unroll};
+    HWY_STATIC_CONSTEXPR Usize input_lanes{hn::Lanes(Din())};
+    HWY_STATIC_CONSTEXPR Usize output_lanes{hn::Lanes(Dout())};
+    HWY_STATIC_CONSTEXPR Usize padded_input_size{pad_up(Op::size, unroll * input_lanes * factor)};
+    HWY_STATIC_CONSTEXPR Usize padded_output_size{pad_up(Op::size, unroll * output_lanes)};
+    HWY_STATIC_CONSTEXPR Usize m_input_padding{padded_input_size - Op::size};
+    HWY_STATIC_CONSTEXPR Usize m_output_padding{padded_output_size - Op::size};
+    HWY_STATIC_CONSTEXPR Usize input_chunks{padded_input_size / (input_lanes * unroll * factor)};
+    HWY_STATIC_CONSTEXPR Usize output_chunks{padded_output_size / (output_lanes * unroll)};
 
-            using Din   = hn::ScalableTag<input_t>;
-            using Vin   = hn::VFromD<Din>;
-            using Dout  = hn::ScalableTag<output_t>;
-            using Vout  = hn::VFromD<Dout>;
-            using Douts = hn::ScalableTag<std::make_signed_t<output_t>>;
-            using Vouts = hn::VFromD<Douts>;
+    // input [chunk][unroll][factor][lane], output [chunk][unroll][lane]
+    using InputExt  = md::extents<Usize, HWY_CONSTEXPR_EXT(input_chunks), unroll, factor, HWY_CONSTEXPR_EXT(input_lanes)>;
+    using OutputExt = md::extents<Usize, HWY_CONSTEXPR_EXT(output_chunks), unroll, HWY_CONSTEXPR_EXT(output_lanes)>;
+    HWY_STATIC_CONSTEXPR InputExt  input_ext{input_chunks, unroll, factor, input_lanes};
+    HWY_STATIC_CONSTEXPR OutputExt output_ext{output_chunks, unroll, output_lanes};
 
-            HWY_STATIC_CONSTEXPR size_t m_input_lanes{hn::Lanes(Din())};
-            HWY_STATIC_CONSTEXPR size_t m_output_lanes{hn::Lanes(Dout())};
-            HWY_STATIC_CONSTEXPR size_t m_padded_input_size{pad_up(relu_t::size_v, unroll* m_input_lanes* factor)};
-            HWY_STATIC_CONSTEXPR size_t m_input_padding{m_padded_input_size - relu_t::size_v};
-            HWY_STATIC_CONSTEXPR size_t m_padded_output_size{pad_up(relu_t::size_v, unroll* m_output_lanes)};
-            HWY_STATIC_CONSTEXPR size_t m_output_padding{m_padded_output_size - relu_t::size_v};
-            HWY_STATIC_CONSTEXPR size_t m_input_chunks{m_padded_input_size / (m_input_lanes * unroll * factor)};
-            HWY_STATIC_CONSTEXPR size_t m_output_chunks{m_padded_output_size / (m_output_lanes * unroll)};
+    explicit KernelDef(const Layer<Op>&) noexcept {}
 
-            using input_extents_t = md::
-                extents<size_t, HWY_CONSTEXPR_EXT(m_input_chunks), unroll, factor, HWY_CONSTEXPR_EXT(m_input_lanes)>;
-            using output_extents_t =
-                md::extents<size_t, HWY_CONSTEXPR_EXT(m_output_chunks), unroll, HWY_CONSTEXPR_EXT(m_output_lanes)>;
-            using input_viewt_t  = md::mdspan<const input_t, input_extents_t>;
-            using output_viewt_t = md::mdspan<output_t, output_extents_t>;
+    [[nodiscard]] std::string name() const noexcept override {
+        return fmt::format("simd,target={},unroll={}", hwy::TargetName(HWY_TARGET), unroll);
+    }
 
-            HWY_STATIC_CONSTEXPR input_extents_t  m_input_extents{m_input_chunks, unroll, factor, m_input_lanes};
-            HWY_STATIC_CONSTEXPR output_extents_t m_output_extents{m_output_chunks, unroll, m_output_lanes};
+    [[nodiscard]] Usize input_padding() const noexcept override { return m_input_padding; }
+    [[nodiscard]] Usize output_padding() const noexcept override { return m_output_padding; }
 
-            explicit Kernel(const std::shared_ptr<layer_t>& l) noexcept : base_t(l) {} // must override because pragmas are not transitive to base
+    void forward(const Input* const HWY_RESTRICT in_ptr, Output* const HWY_RESTRICT out_ptr) const noexcept override {
+        md::mdspan<const Input, InputExt> in{in_ptr, input_ext};
+        md::mdspan<Output, OutputExt>     out{out_ptr, output_ext};
 
-            [[nodiscard]] std::string
-            name() const noexcept override {
-                return fmt::format("Simd,target={},unroll={}", hwy::TargetName(HWY_TARGET), unroll);
-            }
-
-            [[nodiscard]] size_t
-            input_padding() const noexcept override {
-                return m_input_padding;
-            }
-            [[nodiscard]] size_t
-            output_padding() const noexcept override {
-                return m_output_padding;
-            }
-
-            template <size_t N, typename V>
-            [[nodiscard]] HWY_INLINE static auto
-            ordered_demote_tree(std::span<V*, N> in_regs) noexcept {
-                if constexpr (N == 1) {
-                    return *in_regs[0];
-                } else {
-                    using D               = hn::DFromV<V>;
-                    using Dhalf           = hn::RepartitionToNarrow<D>;
-                    using Vhalf           = hn::VFromD<Dhalf>;
-                    constexpr size_t half = N / 2;
-                    DECLARE_REG_BANK(half, Vhalf)
-                    constexpr_for<0, half>([&](const size_t i) {
-                        *regs[i] = hn::OrderedDemote2To(Dhalf(), *in_regs[2 * i], *in_regs[2 * i + 1]);
-                    });
-                    return ordered_demote_tree<half>(regs);
-                }
-            }
-
-            void
-            forward(const input_t* HWY_RESTRICT input_ptr, output_t* HWY_RESTRICT output_ptr) const noexcept override {
-                input_viewt_t  input{input_ptr, m_input_extents};
-                output_viewt_t output{output_ptr, m_output_extents};
-
-                DECLARE_REG_BANK(unroll * factor, Vin)
-                for (extent_type c = 0; c < input.extent(0); ++c) {
-                    for (size_t u = 0; u < input.extent(1); ++u) {
-                        for (size_t v = 0; v < input.extent(2); ++v) {
-                            auto idx     = u * input.extent(2) + v;
-                            GET_REG(idx) = hn::Load(Din(), &MD_ACCESS(input, c, u, v, 0));
-                            if constexpr (relu_t::shift != 0) {
-                                GET_REG(idx) = hn::ShiftRight<relu_t::shift>(GET_REG(idx));
-                            }
-                        }
+        DECLARE_REG_BANK(unroll * factor, Vin)
+        for (Usize c = 0; c < in.extent(0); ++c) {
+            for (Usize u = 0; u < unroll; ++u) {
+                for (Usize f = 0; f < factor; ++f) {
+                    const Usize r = u * factor + f;
+                    *regs[r]      = hn::Load(Din(), &MD_ACCESS(in, c, u, f, 0));
+                    if constexpr (Op::shift != 0) {
+                        *regs[r] = hn::ShiftRight<Op::shift>(*regs[r]);
                     }
-                    constexpr_for<0, unroll>([&](auto U) {
-                        Vouts v_out_s = ordered_demote_tree<factor>(regs.template subspan<U * factor, factor>());
-                        Vout  v_out   = hn::BitCast(Dout(), hn::Max(hn::Zero(Douts()), v_out_s));
-                        hn::Store(v_out, Dout(), &MD_ACCESS(output, c, U, 0));
-                    });
                 }
             }
-        };
+            store_demoted<0>(regs, out, c);
+        }
+    }
 
-#endif
+  private:
+    template <Usize N, typename V>
+        requires(is_power_of_two(N))
+    HWY_INLINE static auto demote_tree(std::span<V*, N> in_regs) noexcept {
+        if constexpr (N == 1) {
+            return *in_regs[0];
+        } else {
+            using D             = hn::DFromV<V>;
+            using Dhalf         = hn::RepartitionToNarrow<D>;
+            using Vhalf         = hn::VFromD<Dhalf>;
+            constexpr Usize half = N / 2;
+            DECLARE_REG_BANK(half, Vhalf)
+            for (Usize i{0}; i < half; ++i) {
+                *regs[i] = hn::OrderedDemote2To(Dhalf(), *in_regs[2 * i], *in_regs[2 * i + 1]);
+            }
+            return demote_tree<half>(regs);
+        }
+    }
 
-    } // namespace HWY_NAMESPACE
-} // namespace chepp::nnue::layers
+    template <Usize Offset>
+    HWY_INLINE static void store_demoted(std::span<Vin*, unroll * factor>     regs,
+                                         const md::mdspan<Output, OutputExt>& out,
+                                         const Usize                          c) noexcept {
+        if constexpr (Offset < unroll) {
+            if constexpr (factor == 1) {
+                // Same width: only clamp (Input is signed, Output unsigned of the same size).
+                const Vin clamped = hn::Min(hn::Max(*regs[Offset], hn::Zero(Din())), hn::Set(Din(), Op::max));
+                hn::Store(hn::BitCast(Dout(), clamped), Dout(), &MD_ACCESS(out, c, Offset, 0));
+            } else {
+                const Vouts demoted = demote_tree<factor>(regs.template subspan<Offset * factor, factor>());
+                const Vout  clamped = hn::BitCast(Dout(), hn::Max(hn::Zero(Douts()), demoted));
+                hn::Store(clamped, Dout(), &MD_ACCESS(out, c, Offset, 0));
+            }
+            store_demoted<Offset + 1>(regs, out, c);
+        }
+    }
+};
 
+#endif // HWY_TARGET != HWY_SCALAR
+
+} // namespace chepp::nnue::layers::HWY_NAMESPACE
 HWY_AFTER_NAMESPACE();
 
-#endif // CHEPP_RELU_INL_H
+#endif

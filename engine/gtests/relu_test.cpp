@@ -1,95 +1,86 @@
+#include "arch.h"
+#include "registry.h"
+#include "relu.h"
+
 #include <hwy/base.h>
-#include <hwy/nanobenchmark.h>
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "relu_test.cpp"
-#include "hwy/foreach_target.h"
+#include <hwy/foreach_target.h>
 
 #include <hwy/highway.h>
-#include <hwy/tests/test_util-inl.h>
-
 #include "relu-inl.h"
 
-HWY_BEFORE_NAMESPACE();
-
-namespace chepp::nnue::layers {
-    namespace HWY_NAMESPACE {
-        namespace {
-            namespace hn = hwy::HWY_NAMESPACE;
-
-            template <typename InT, std::size_t IS, typename OutT, std::size_t Q>
-            struct Test {
-                using input_type  = InT;
-                using output_type = OutT;
-                using operation_t = ClippedRelu<input_type, IS, output_type, Q>;
-                using layer_t     = operation_t::layer_t;
-
-                Test() {
-                    register_kernel<default_config>();
-                    register_kernel<ClippedReluSimd{1}>();
-                    register_kernel<ClippedReluSimd{2}>();
-                    register_kernel<ClippedReluSimd{4}>();
-                    register_kernel<ClippedReluSimd{8}>();
-                    // register_kernel<layer_t, ClippedReluSimd{16}>();
-                }
-
-                template <auto cfg>
-                void
-                register_kernel() {
-                    registery.register_kernel<operation_t, HWY_TARGET, cfg>();
-                }
-
-                void
-                inference() {
-                    using namespace hwy;
-
-                    const auto layer   = std::make_shared<layer_t>();
-                    const auto kernels = registery.make_all_kernels<operation_t>(layer);
-                    const auto ref     = registery.make_kernel<operation_t>(layer, HWY_TARGET, default_config);
-
-                    for (const auto& kernel : kernels) {
-                        AlignedVector<input_type>  input(IS + kernel->input_padding());
-                        AlignedVector<output_type> output(IS + kernel->output_padding());
-
-                        fill_random(input, -10, 10);
-
-                        ref->forward(std::data(input), std::data(output));
-                        auto ref_output = output;
-                        fill_random(output);
-                        kernel->forward(std::data(input), std::data(output));
-
-                        HWY_ASSERT_ARRAY_EQ(ref_output.data(), output.data(), IS);
-                    }
-                }
-
-                KernelRegistry registery{};
-            };
-
-            void
-            runAllTests() {
-                // Important
-                Test<int16_t, 2048, uint8_t, 1>{}.inference();
-                Test<int32_t, 16, uint8_t, 64>{}.inference();
-                Test<int32_t, 32, uint8_t, 64>{}.inference();
-                // Edge cases
-                Test<int32_t, 1, uint8_t, 4>{}.inference();
-                Test<int32_t, 23, uint8_t, 8>{}.inference();
-                Test<int32_t, 765, uint8_t, 16>{}.inference();
-            }
-
-        } // namespace
-    }     // namespace HWY_NAMESPACE
-} // namespace chepp::nnue::layers
-
-HWY_AFTER_NAMESPACE();
-
 #if HWY_ONCE
-namespace chepp::nnue::layers {
-    namespace {
-        HWY_BEFORE_TEST(ReluTest);
-        HWY_EXPORT_AND_TEST_P(ReluTest, runAllTests);
-        HWY_AFTER_TEST();
-    } // namespace
-} // namespace chepp::nnue::layers
-HWY_TEST_MAIN();
+
+#include "nnue_test_utils.h"
+#include "registry-inl.h"
+
+#include <algorithm>
+
+namespace chepp::nnue::test {
+namespace {
+
+using S = ClippedReluSimdConfig;
+
+using OddRelu16 = ClippedRelu<I16, 100, U8, 4>;
+using OddRelu32 = ClippedRelu<I32, 7, U8, 64>;
+
+template <typename Op>
+void check_against_scalar(const KernelRegistry& registry) {
+    using Input  = Op::Input;
+    using Output = Op::Output;
+
+    const auto layer = load_layer<Op>(registry, {});
+    ASSERT_NE(layer, nullptr);
+    const auto ref = scalar_reference(registry, *layer);
+    ASSERT_NE(ref, nullptr);
+
+    // covers negatives, 0..max and saturation
+    auto input = random_values<Input>(Op::size, Input{-300 * Op::quantize}, Input{300 * Op::quantize}, 3);
+    input[0]   = std::numeric_limits<Input>::min();
+    input.back() = std::numeric_limits<Input>::max();
+
+    std::vector<Output> expected(Op::size);
+    ref->forward(input.data(), expected.data());
+    EXPECT_EQ(expected[0], 0);
+    EXPECT_EQ(expected.back(), Op::max);
+
+    KernelCounter counter{};
+    registry.visit_kernels(*layer, [&](const Kernel<Op>& kernel) {
+        counter(kernel);
+        SCOPED_TRACE(kernel.name());
+
+        SimdBuffer<Input> in(Op::size + kernel.input_padding());
+        std::fill(in.begin(), in.end(), Input{-5});
+        std::copy(input.begin(), input.end(), in.begin());
+        SimdBuffer<Output> out(Op::size + kernel.output_padding());
+        kernel.forward(in.data(), out.data());
+        ASSERT_TRUE(std::equal(expected.begin(), expected.end(), out.begin()));
+    });
+    EXPECT_GT(counter.total, 1u);
+    if (dispatch_target() != HWY_SCALAR) {
+        EXPECT_GT(counter.simd, 0u);
+    }
+}
+
+TEST(ClippedRelu, ArchKernelsMatchScalar) {
+    KernelRegistry registry{};
+    register_relu_kernels(registry);
+    check_against_scalar<arch::Relu0>(registry);
+    check_against_scalar<arch::Relu1>(registry);
+    check_against_scalar<arch::Relu2>(registry);
+}
+
+TEST(ClippedRelu, EdgeShapesMatchScalar) {
+    KernelRegistry registry{};
+    registry.register_kernels<OddRelu16, scalar_config, S{1}, S{2}, S{16}>();
+    registry.register_kernels<OddRelu32, scalar_config, S{1}, S{2}>();
+    check_against_scalar<OddRelu16>(registry);
+    check_against_scalar<OddRelu32>(registry);
+}
+
+} // namespace
+} // namespace chepp::nnue::test
+
 #endif // HWY_ONCE

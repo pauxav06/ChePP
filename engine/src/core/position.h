@@ -1034,7 +1034,7 @@ namespace chepp {
     struct Positions {
         using Ref      = Position&;
         using ConstRef = const Position&;
-        using Handle   = VectorHandle<Position>;
+        using Handle   = RandomAccessHandle<std::vector<Position>>;
 
         void
         clear() {
@@ -1164,7 +1164,7 @@ namespace chepp {
 
         Handle
         handle_to_last() {
-            return VectorHandle{&m_positions, static_cast<unsigned>(m_positions.size() - 1)};
+            return Handle{&m_positions, static_cast<unsigned>(m_positions.size() - 1)};
         }
 
       private:

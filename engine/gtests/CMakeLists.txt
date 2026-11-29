@@ -25,28 +25,29 @@ add_executable(ChePP_core_tests ${CORE_SOURCES})
 
 target_link_libraries(ChePP_core_tests PRIVATE GTest::gtest GTest::gtest_main ChePP_core
         options compat target warnings optimization noexcept)
+enable_lto(ChePP_core_tests)
 
 gtest_discover_tests(ChePP_core_tests)
 
-set (NNUE_SOURCES accum_test.cpp affine_test.cpp relu_test.cpp)
+# Layer tests also compile and register extra test-only shapes.
+set(NNUE_LAYER_TESTS
+        accum_test.cpp
+        relu_test.cpp
+        affine_test.cpp
+)
 
-if(HWY_TEST_STANDALONE)
-    set(NNUE_GTEST_LIBS "")
-else()
-    set(NNUE_GTEST_LIBS GTest::gtest GTest::gtest_main)
-endif()
-
-foreach (TESTFILE IN LISTS NNUE_SOURCES)
+foreach (TESTFILE IN LISTS NNUE_LAYER_TESTS)
     get_filename_component(TESTNAME ${TESTFILE} NAME_WE)
     add_executable(${TESTNAME} ${TESTFILE})
     target_link_libraries(${TESTNAME} PRIVATE
-            ChePP_core ChePP_nnue_core hwy hwy_test ${NNUE_GTEST_LIBS}
+            GTest::gtest GTest::gtest_main ChePP_core ChePP_nnue hwy
             options compat warnings optimization noexcept)
-    target_include_directories(
-            ${TESTNAME} PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    target_compile_options(${TESTNAME} PRIVATE -DHWY_IS_TEST=1)
-
+    target_include_directories(${TESTNAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     gtest_discover_tests(${TESTNAME})
 endforeach ()
+
+add_executable(nnue_test nnue_test.cpp)
+target_link_libraries(nnue_test PRIVATE
+        GTest::gtest GTest::gtest_main ChePP_core ChePP_nnue
+        options compat warnings optimization noexcept)
+gtest_discover_tests(nnue_test)
