@@ -4,6 +4,7 @@
 #include "core.h"
 
 #include <cassert>
+#include <utility>
 
 namespace chepp {
     // A history score bounded by +-LIMIT: an update moves it by the bonus, less the closer it
@@ -55,8 +56,9 @@ namespace chepp {
         std::array<std::array<std::array<HistoryEntry, N_PIECES>, N_SQUARES>, N_PIECES> m_hist;
     };
 
-    // Learns the average error of the static eval for a pawn structure and for each side's
-    // non-pawn pieces, indexed by side to move. Entries are in 1/GRAIN centipawns.
+    // Learns the average error of the static eval for a pawn structure, for each side's non-pawn
+    // pieces and for the move that led to the position, indexed by side to move. Entries are in
+    // 1/GRAIN centipawns.
     class CorrectionHistory {
       public:
         static constexpr int SIZE  = 16384;
@@ -67,8 +69,9 @@ namespace chepp {
         correct(const Position& pos, const int raw_eval) const {
             const Keys k = keys(pos);
             const int  c = idx(pos.side_to_move());
-            const int  total =
+            int        total =
                 2 * m_pawn[c][k.pawn] + m_non_pawn[c][0][k.non_pawn[0]] + m_non_pawn[c][1][k.non_pawn[1]];
+            if (const int16_t* cont = continuation(pos); cont != nullptr) total += *cont;
             return std::clamp(raw_eval + total / (2 * GRAIN), MATED_IN_MAX_PLY + 1, MATE_IN_MAX_PLY - 1);
         }
 
@@ -81,6 +84,7 @@ namespace chepp {
             blend(m_pawn[c][k.pawn], target, weight);
             blend(m_non_pawn[c][0][k.non_pawn[0]], target, weight);
             blend(m_non_pawn[c][1][k.non_pawn[1]], target, weight);
+            if (int16_t* cont = continuation(pos); cont != nullptr) blend(*cont, target, weight);
         }
 
         void
@@ -89,9 +93,23 @@ namespace chepp {
             for (auto& side : m_non_pawn) {
                 for (auto& t : side) t.fill(0);
             }
+            for (auto& side : m_continuation) {
+                for (auto& t : side) t.fill(0);
+            }
         }
 
       private:
+        // entry of the move that led to `pos`; nullptr at the root and after a null move
+        [[nodiscard]] const int16_t*
+        continuation(const Position& pos) const {
+            if (!pos.move().is_ok()) return nullptr;
+            return &m_continuation[idx(pos.side_to_move())][idx(pos.moved())][idx(pos.move().to_sq())];
+        }
+        [[nodiscard]] int16_t*
+        continuation(const Position& pos) {
+            return const_cast<int16_t*>(std::as_const(*this).continuation(pos));
+        }
+
         struct Keys {
             std::size_t                pawn;
             std::array<std::size_t, 2> non_pawn;
@@ -124,6 +142,7 @@ namespace chepp {
         }
 
         std::array<std::array<int16_t, SIZE>, N_COLORS>                       m_pawn{};
+        std::array<std::array<std::array<int16_t, N_SQUARES>, N_PIECES>, N_COLORS> m_continuation{};
         std::array<std::array<std::array<int16_t, SIZE>, N_COLORS>, N_COLORS> m_non_pawn{};
     };
 
