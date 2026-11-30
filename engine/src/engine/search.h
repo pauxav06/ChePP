@@ -26,6 +26,10 @@ namespace chepp {
             int asp_window{50};
             int asp_growth{2};
 
+            int razor_depth{3};
+            int razor_base{300};
+            int razor_mult{250};
+
             int rfp_depth{9};
             int rfp_margin{77};
             int rfp_parent_eval_div{400};
@@ -98,6 +102,9 @@ namespace chepp {
             f("AspDepth", p.asp_depth, 1, 20);
             f("AspWindow", p.asp_window, 5, 200);
             f("AspGrowth", p.asp_growth, 2, 4);
+            f("RazorDepth", p.razor_depth, 0, 8);
+            f("RazorBase", p.razor_base, 0, 1000);
+            f("RazorMult", p.razor_mult, 0, 1000);
             f("RfpDepth", p.rfp_depth, 1, 16);
             f("RfpMargin", p.rfp_margin, 20, 200);
             f("RfpParentEvalDiv", p.rfp_parent_eval_div, 50, 2000);
