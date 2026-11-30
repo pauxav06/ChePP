@@ -6,7 +6,7 @@
 
 namespace chepp {
     void
-    SearchThread::IterativeDeepening() {
+    SearchThread::iterative_deepening() {
         m_statistics.t_start = std::chrono::high_resolution_clock::now();
         Move prev_best       = Move::none();
         int  stability       = 0;
@@ -30,7 +30,7 @@ namespace chepp {
             m_statistics.seldepth = 0;
             for (int k = 0; k < n_lines; ++k) {
                 if (k > 0) m_search_stack[0].best_move = Move::none();
-                const int eval = AspirationWindow(depth, prev_evals[static_cast<size_t>(k)], k == 0);
+                const int eval = aspiration_window(depth, prev_evals[static_cast<size_t>(k)], k == 0);
                 assert(eval > -INF && eval < INF);
                 if (m_tm.should_stop()) break;
 
@@ -51,11 +51,11 @@ namespace chepp {
             const int eval       = lines.front().score;
             const int score_drop = prev_evals.front() - eval;
             for (size_t k = 0; k < lines.size(); ++k) prev_evals[k] = lines[k].score;
-            completed_depth = depth;
-            root_score      = eval;
+            m_completed_depth = depth;
+            m_root_score      = eval;
 
-            stability     = root_best_move == prev_best ? std::min(stability + 1, 4) : 0;
-            prev_best     = root_best_move;
+            stability     = m_root_best_move == prev_best ? std::min(stability + 1, 4) : 0;
+            prev_best     = m_root_best_move;
 
             if (m_thread_id == 0) {
                 const auto elapsed = std::max<int64_t>(
@@ -97,12 +97,12 @@ namespace chepp {
 
     double
     SearchThread::time_scale(const int depth, const int stability, const int score_drop) const {
-        if (depth < 6 || root_best_move == Move::none()) {
+        if (depth < 6 || m_root_best_move == Move::none()) {
             return 1.0;
         }
         static constexpr std::array<double, 5> stability_scale{2.0, 1.3, 1.05, 0.9, 0.8};
 
-        const double best_nodes = static_cast<double>(m_root_move_nodes[root_best_move.raw() & 0xFFF]);
+        const double best_nodes = static_cast<double>(m_root_move_nodes[m_root_best_move.raw() & 0xFFF]);
         const double fraction   = best_nodes / static_cast<double>(std::max<uint64_t>(m_statistics.nodes, 1));
         const double node_scale = (1.5 - fraction) * 1.35;
         const double drop_scale = std::clamp(1.0 + score_drop / 100.0, 0.9, 1.6);
@@ -113,11 +113,11 @@ namespace chepp {
     void
     SearchThread::set_root_best() {
         const SearchStack::Node& root = m_search_stack[0];
-        root_best_move                = root.best_move;
+        m_root_best_move                = root.best_move;
         if (root.pv_len > 0 && root.pv[0] == root.best_move) {
-            root_pv.assign(root.pv.begin(), root.pv.begin() + root.pv_len);
+            m_root_pv.assign(root.pv.begin(), root.pv.begin() + root.pv_len);
         } else {
-            root_pv.assign(1, root.best_move);
+            m_root_pv.assign(1, root.best_move);
         }
     }
 
@@ -133,10 +133,10 @@ namespace chepp {
 
     // primary: the first line, whose best move is the thread's result
     int
-    SearchThread::AspirationWindow(const int depth, const int prev_eval, const bool primary) {
+    SearchThread::aspiration_window(const int depth, const int prev_eval, const bool primary) {
         if (depth < m_parameters.asp_depth) {
-            const int eval = Negamax(depth, -INF_SCORE, INF_SCORE, false);
-            if (primary && (!m_tm.should_stop() || root_best_move == Move::none())) {
+            const int eval = negamax(depth, -INF_SCORE, INF_SCORE, false);
+            if (primary && (!m_tm.should_stop() || m_root_best_move == Move::none())) {
                 set_root_best();
             }
             return eval;
@@ -146,7 +146,7 @@ namespace chepp {
         int alpha  = prev_eval - window;
         int beta   = prev_eval + window;
 
-        int eval = Negamax(depth, alpha, beta, false);
+        int eval = negamax(depth, alpha, beta, false);
 
         if (m_tm.should_stop()) {
             return eval;
@@ -162,7 +162,7 @@ namespace chepp {
                 if (primary) set_root_best();
             }
 
-            eval = Negamax(depth, alpha, beta, false);
+            eval = negamax(depth, alpha, beta, false);
             if (m_tm.should_stop()) {
                 return eval;
             }
@@ -173,10 +173,10 @@ namespace chepp {
     }
 
     int
-    SearchThread::Negamax(int depth, int alpha, int beta, bool cutnode) {
+    SearchThread::negamax(int depth, int alpha, int beta, bool cutnode) {
 
         // quiescence search supposed to prevent horizon effect
-        if (depth <= 0) return QSearch(alpha, beta);
+        if (depth <= 0) return qsearch(alpha, beta);
 
         ss().pv_len = 0;
         // killers are shared between siblings; the grandchildren start a new set of siblings
@@ -277,7 +277,7 @@ namespace chepp {
                 int reduction = sp.nmp_base_reduction + depth / sp.nmp_depth_div + std::clamp((eval - beta) / sp.nmp_eval_div, 0, 3);
 
                 do_move(Move::null());
-                int score = -Negamax(depth - reduction, -beta, -beta + 1, !cutnode);
+                int score = -negamax(depth - reduction, -beta, -beta + 1, !cutnode);
                 undo_move();
 
                 if (m_tm.should_stop()) {
@@ -301,10 +301,10 @@ namespace chepp {
                     if (s < move_selector.params().good_capture) continue;
 
                     do_move(m);
-                    score = -QSearch(-rbeta, -rbeta + 1);
+                    score = -qsearch(-rbeta, -rbeta + 1);
 
                     if (score >= rbeta) {
-                        score = -Negamax(depth - sp.probcut_reduction, -rbeta, -rbeta + 1, !cutnode);
+                        score = -negamax(depth - sp.probcut_reduction, -rbeta, -rbeta + 1, !cutnode);
                     }
 
                     undo_move();
@@ -400,7 +400,7 @@ namespace chepp {
                 int singular_depth = (depth - 1) / 2;
 
                 ss().excluded      = tt_move;
-                int singular_score = Negamax(singular_depth, singular_beta - 1, singular_beta, cutnode);
+                int singular_score = negamax(singular_depth, singular_beta - 1, singular_beta, cutnode);
                 ss().excluded      = Move::none();
 
                 if (singular_score < singular_beta && ss().single_extensions < sp.singular_max_single) {
@@ -448,7 +448,7 @@ namespace chepp {
 
                 reduction = std::min(depth - 1, std::max(1, reduction));
 
-                score = -Negamax(new_depth - reduction, -alpha - 1, -alpha, true);
+                score = -negamax(new_depth - reduction, -alpha - 1, -alpha, true);
 
                 do_full_search = score > alpha && reduction != 1;
 
@@ -457,11 +457,11 @@ namespace chepp {
             }
 
             if (do_full_search) {
-                score = -Negamax(new_depth - 1, -alpha - 1, -alpha, !cutnode);
+                score = -negamax(new_depth - 1, -alpha - 1, -alpha, !cutnode);
             }
 
             if (is_pv && (move_count == 1 || (score > alpha && score < beta))) {
-                score = -Negamax(new_depth - 1, -beta, -alpha, false);
+                score = -negamax(new_depth - 1, -beta, -alpha, false);
             }
 
             undo_move();
@@ -557,7 +557,7 @@ namespace chepp {
     }
 
     int
-    SearchThread::QSearch(int alpha, int beta) {
+    SearchThread::qsearch(int alpha, int beta) {
         count_node(ply());
         ss().pv_len = 0;
 
@@ -618,7 +618,7 @@ namespace chepp {
             m_tt.prefetch(ss().position->hash());
             move_count++;
 
-            const int score = -QSearch(-beta, -alpha);
+            const int score = -qsearch(-beta, -alpha);
 
             undo_move();
 
@@ -750,7 +750,7 @@ namespace chepp {
             std::vector<std::jthread> workers;
             workers.reserve(m_threads.size());
             for (const auto& thread : m_threads) {
-                workers.emplace_back([t = thread.get()] { t->IterativeDeepening(); });
+                workers.emplace_back([t = thread.get()] { t->iterative_deepening(); });
             }
         } // joins
         // UCI: no bestmove while pondering or in an infinite search, even when it ended by itself

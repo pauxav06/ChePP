@@ -195,13 +195,13 @@ namespace chepp {
         }
 
         void
-        IterativeDeepening();
+        iterative_deepening();
 
         // the result of the last completed iteration
-        [[nodiscard]] Move                     best_move() const { return root_best_move; }
-        [[nodiscard]] const std::vector<Move>& pv() const { return root_pv; }
-        [[nodiscard]] int                      depth() const { return completed_depth; }
-        [[nodiscard]] int                      score() const { return root_score; }
+        [[nodiscard]] Move                     best_move() const { return m_root_best_move; }
+        [[nodiscard]] const std::vector<Move>& pv() const { return m_root_pv; }
+        [[nodiscard]] int                      depth() const { return m_completed_depth; }
+        [[nodiscard]] int                      score() const { return m_root_score; }
         [[nodiscard]] uint64_t                 nodes() const { return m_statistics.nodes; }
 
       private:
@@ -215,12 +215,12 @@ namespace chepp {
         // thread local states
         Statistics  m_statistics;
         SearchStack m_search_stack;
-        Move        root_best_move;
-        std::vector<Move> root_pv{};
+        Move        m_root_best_move;
+        std::vector<Move> m_root_pv{};
         std::vector<Move> m_root_excluded{}; // root moves skipped: the lines already found this iteration
         std::vector<Move> m_root_moves{};    // root moves allowed, all when empty
-        int         completed_depth{0};
-        int         root_score{-INF};
+        int         m_completed_depth{0};
+        int         m_root_score{-INF};
         std::array<uint64_t, 4096> m_root_move_nodes{};
 
 
@@ -322,11 +322,11 @@ namespace chepp {
         update_pv(Move move);
 
         int
-        AspirationWindow(int depth, int prev_eval, bool primary);
+        aspiration_window(int depth, int prev_eval, bool primary);
         int
-        Negamax(int depth, int alpha, int beta, bool cutnode);
+        negamax(int depth, int alpha, int beta, bool cutnode);
         int
-        QSearch(int alpha, int beta);
+        qsearch(int alpha, int beta);
     };
 
     // Runs searches: owns the search threads, the clock and what each thread keeps between
