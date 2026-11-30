@@ -4,68 +4,37 @@
 #include "core.h"
 
 #include <cassert>
-#include <functional>
 
 namespace chepp {
-    template <typename T, T Range>
-    class Bonus {
-        static_assert(std::is_arithmetic_v<T>, "Bonus requires a numeric type");
-
+    // A history score bounded by +-LIMIT: an update moves it by the bonus, less the closer it
+    // already is to the bound in that direction.
+    class HistoryEntry {
       public:
-        Bonus() : value_(0) {
-        }
-        explicit Bonus(T v) : value_(v) {
-        }
+        static constexpr int LIMIT = 16000;
 
-        static constexpr T
-        max() {
-            return Range;
-        }
-        static constexpr T
-        min() {
-            return -Range;
-        }
-
-        Bonus
-        operator<<(T newValue) {
-            T clamped = std::clamp(newValue, -Range, Range);
-            value_ += clamped - value_ * std::abs(clamped) / Range;
-            return *this;
-        }
-
-        template <typename I>
-        requires (std::is_arithmetic_v<I> && std::is_convertible_v<I, T> && std::is_signed_v<I>
-                    && std::numeric_limits<I>::max() >= Range && std::numeric_limits<I>::min() <= -Range)
-        Bonus
-        operator<<(I newValue) {
-            T clamped = static_cast<T>(std::clamp(newValue, static_cast<I>(-Range), static_cast<I>(Range)));
-            value_ += clamped - value_ * std::abs(clamped) / Range;
-            return *this;
-        }
-
-        T
-        value() const {
-            return value_;
-        }
         void
-        set(T v) {
-            value_ = v;
+        update(const int bonus) {
+            const int b = std::clamp(bonus, -LIMIT, LIMIT);
+            m_value     = static_cast<int16_t>(m_value + b - m_value * std::abs(b) / LIMIT);
+        }
+
+        [[nodiscard]] int
+        value() const {
+            return m_value;
         }
 
       private:
-        T value_;
+        int16_t m_value{0};
     };
-
-    using HistoryBonus = Bonus<int16_t, 16000>;
 
     struct History {
 
-        [[nodiscard]] HistoryBonus&
+        [[nodiscard]] HistoryEntry&
         at(const Position& position, const Move move) {
             assert(move.is_ok());
             return m_hist[idx(position.piece_at(move.from_sq()))][idx(move.to_sq())];
         }
-        std::array<std::array<HistoryBonus, N_SQUARES>, N_PIECES> m_hist;
+        std::array<std::array<HistoryEntry, N_SQUARES>, N_PIECES> m_hist;
     };
 
     struct ContinuationHistory {
@@ -79,11 +48,11 @@ namespace chepp {
     };
 
     struct CaptureHistory {
-        [[nodiscard]] HistoryBonus&
+        [[nodiscard]] HistoryEntry&
         at(const Position& position, const Move move) {
             return m_hist[idx(position.piece_at(move.from_sq()))][idx(move.to_sq())][idx(position.captured_by_move(move))];
         }
-        std::array<std::array<std::array<HistoryBonus, N_PIECES>, N_SQUARES>, N_PIECES> m_hist;
+        std::array<std::array<std::array<HistoryEntry, N_PIECES>, N_SQUARES>, N_PIECES> m_hist;
     };
 
     // Learns the average error of the static eval for a pawn structure and for each side's
@@ -174,13 +143,13 @@ namespace chepp {
 
         void
         clear_move_ordering() {
-            for (auto& row : quiet.m_hist) row.fill(HistoryBonus{});
+            for (auto& row : quiet.m_hist) row.fill(HistoryEntry{});
             for (auto& rows : capture.m_hist) {
-                for (auto& row : rows) row.fill(HistoryBonus{});
+                for (auto& row : rows) row.fill(HistoryEntry{});
             }
             for (auto& rows : continuation.m_hist) {
                 for (History& h : rows) {
-                    for (auto& row : h.m_hist) row.fill(HistoryBonus{});
+                    for (auto& row : h.m_hist) row.fill(HistoryEntry{});
                 }
             }
         }

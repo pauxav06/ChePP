@@ -94,7 +94,7 @@ namespace chepp {
             if (pos.is_capture(m)) {
                 const PieceType attacker = type_of(pos.piece_at(m.from_sq()));
                 const PieceType victim   = type_of(pos.captured_by_move(m));
-                score += mvv_lva(attacker, victim) + HistoryBonus::max() +
+                score += mvv_lva(attacker, victim) + HistoryEntry::LIMIT +
                          m_params.good_capture * as_int(see(pos, m) > -107) + m_ss.capture_history->at(pos, m).value();
             }
             if (m.type_of() == PROMOTION) {

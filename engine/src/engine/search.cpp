@@ -511,10 +511,10 @@ namespace chepp {
                 const Position& p = pos();
 
                 const auto update_quiet = [this, &p](const Move m, const int value) {
-                    ss().history->at(p, m) << value;
-                    if (ss().continuation_history != nullptr) ss().continuation_history->at(p, m) << value;
+                    ss().history->at(p, m).update(value);
+                    if (ss().continuation_history != nullptr) ss().continuation_history->at(p, m).update(value);
                     if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
-                        ss().prev->continuation_history->at(p, m) << value;
+                        ss().prev->continuation_history->at(p, m).update(value);
                 };
 
                 if (p.is_quiet(local_best_move)) {
@@ -523,10 +523,10 @@ namespace chepp {
                         if (e.move != local_best_move) update_quiet(e.move, -malus);
                     }
                 } else if (p.is_capture(local_best_move)) {
-                    ss().capture_history->at(p, local_best_move) << bonus;
+                    ss().capture_history->at(p, local_best_move).update(bonus);
                 }
                 for (const auto& e : explored_tacticals) {
-                    if (e.move != local_best_move && p.is_capture(e.move)) ss().capture_history->at(p, e.move) << -malus;
+                    if (e.move != local_best_move && p.is_capture(e.move)) ss().capture_history->at(p, e.move).update(-malus);
                 }
             }
         }
