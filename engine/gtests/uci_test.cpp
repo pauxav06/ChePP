@@ -116,6 +116,13 @@ namespace chepp {
         EXPECT_TRUE(lines_starting(out, "info depth 1 ").empty()) << out;
     }
 
+    TEST(Uci, OnlyMoveWhilePonderingAnswersAtPonderhit) {
+        const auto out = run("position fen 3Qk2r/p3qppp/2p1bn2/2n5/P6N/1pB3PP/1P3P2/2KR1B1R b k - 0 1\n"
+                             "go ponder wtime 60000 btime 60000\nponderhit\n");
+        EXPECT_EQ(bestmove(out), "e7d8");
+        EXPECT_TRUE(lines_starting(out, "info depth 1 ").empty()) << out;
+    }
+
     TEST(Uci, BenchIsDeterministic) {
         // the last line is "<nodes> nodes <nps> nps"
         const auto nodes = [](const std::string& out) {

@@ -749,9 +749,13 @@ namespace chepp {
             }
         }
 
-        // a timed search with a single legal move has nothing to decide
-        if (m_tm.has_time_limit() && !m_tm.holding()) {
+        // a timed search with a single legal move has nothing to decide; when pondering, the move
+        // is still only sent after ponderhit or stop
+        if (m_tm.has_time_limit()) {
             if (const auto legal = legal_moves(m_root); legal.size() == 1) {
+                while (m_tm.holding()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
                 fmt::println(stdout, "info depth 0 string only move");
                 fmt::println(stdout, "bestmove {}", uci::text(legal.front()));
                 std::fflush(stdout);
