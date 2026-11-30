@@ -155,6 +155,7 @@ namespace chepp {
             uint64_t                                       nodes{0};
             uint64_t                                       tt_hits{0};
             uint64_t                                       tb_hits{0};
+            int                                            seldepth{0}; // of the current iteration
             std::chrono::high_resolution_clock::time_point t_start{};
         };
 
@@ -189,6 +190,12 @@ namespace chepp {
             return cache;
         }
 
+        // Only these root moves are searched (go searchmoves); empty: all of them.
+        void
+        restrict_root(std::vector<Move> moves) {
+            m_root_moves = std::move(moves);
+        }
+
         void
         IterativeDeepening();
 
@@ -213,6 +220,7 @@ namespace chepp {
         Move        root_best_move;
         std::vector<Move> root_pv{};
         std::vector<Move> m_root_excluded{}; // root moves skipped: the lines already found this iteration
+        std::vector<Move> m_root_moves{};    // root moves allowed, all when empty
         int         completed_depth{0};
         int         root_score{-INF};
         std::array<uint64_t, 4096> m_root_move_nodes{};
@@ -299,6 +307,16 @@ namespace chepp {
             return fmt::format("cp {}", score);
         }
 
+        // counts a node; every 1024 the batch goes to the shared total and the main thread checks the limits
+        void
+        count_node(const int ply) {
+            m_statistics.seldepth = std::max(m_statistics.seldepth, ply);
+            if ((++m_statistics.nodes & 1023) == 0) {
+                m_tm.add_nodes(1024);
+                if (m_thread_id == 0) m_tm.update_time();
+            }
+        }
+
         [[nodiscard]] double
         time_scale(int depth, int stability, int score_drop) const;
         void
@@ -323,6 +341,7 @@ namespace chepp {
         struct Limits {
             TimeManager::Params         tm{};
             TimeManager::UCIConstraints constraints{};
+            std::vector<Move>           searchmoves{}; // empty: all moves
         };
 
         Searcher(TT& tt, const nnue::NetworkHandle& network) noexcept : m_tt(tt), m_network(network) {}

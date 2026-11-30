@@ -10,7 +10,8 @@ namespace chepp {
         Move prev_best       = Move::none();
         int  stability       = 0;
 
-        const int n_legal = static_cast<int>(legal_moves(m_search_stack[0].position()).size());
+        const int n_legal = m_root_moves.empty() ? static_cast<int>(legal_moves(m_search_stack[0].position()).size())
+                                                 : static_cast<int>(m_root_moves.size());
         const int n_lines = m_thread_id == 0 ? std::clamp(m_parameters.multipv, 1, std::max(n_legal, 1)) : 1;
 
         struct Line {
@@ -25,6 +26,7 @@ namespace chepp {
         for (int depth = 1; depth <= max_depth && !m_tm.should_stop(); ++depth) {
             m_root_excluded.clear();
             lines.clear();
+            m_statistics.seldepth = 0;
             for (int k = 0; k < n_lines; ++k) {
                 if (k > 0) m_search_stack[0].best_move = Move::none();
                 const int eval = AspirationWindow(depth, prev_evals[static_cast<size_t>(k)], k == 0);
@@ -60,14 +62,16 @@ namespace chepp {
                         std::chrono::high_resolution_clock::now() - m_statistics.t_start)
                         .count(),
                     1);
+                const uint64_t nodes = std::max(m_tm.nodes(), m_statistics.nodes);
                 for (size_t k = 0; k < lines.size(); ++k) {
                     fmt::println(stdout,
-                                 "info depth {} multipv {} score {} nodes {} nps {} hashfull {} tbhits {} time {} pv {}",
+                                 "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} tbhits {} time {} pv {}",
                                  depth,
+                                 std::max(m_statistics.seldepth, depth),
                                  k + 1,
                                  format_score(lines[k].score),
-                                 m_statistics.nodes,
-                                 m_statistics.nodes * 1000 / static_cast<uint64_t>(elapsed),
+                                 nodes,
+                                 nodes * 1000 / static_cast<uint64_t>(elapsed),
                                  m_tt.hashfull(),
                                  m_statistics.tb_hits,
                                  elapsed,
@@ -76,6 +80,11 @@ namespace chepp {
                 std::fflush(stdout);
 
                 if (m_tm.soft_limit_reached(time_scale(depth, stability, score_drop))) {
+                    m_tm.stop();
+                }
+                // go mate: done once a mate within the asked number of moves is found
+                if (m_tm.mate_limit() > 0 && eval >= MATE_IN_MAX_PLY && (MATE - eval + 1) / 2 <= m_tm.mate_limit()) {
+                    m_tm.release();
                     m_tm.stop();
                 }
             }
@@ -175,10 +184,6 @@ namespace chepp {
             grandchild->killer1 = grandchild->killer2 = Move::none();
         }
 
-        if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) {
-            m_tm.update_time();
-        }
-
         const int         alpha_org = alpha;
         const bool        is_pv     = beta - alpha > 1;
         const bool        is_root   = ply() == 0;
@@ -192,7 +197,7 @@ namespace chepp {
             depth++;
         }
 
-        m_statistics.nodes++;
+        count_node(ply());
 
         if (!is_root) {
             if (ply() >= MAX_PLY - 1) {
@@ -345,6 +350,7 @@ namespace chepp {
             const auto [m, s] = *pick;
             if (m == ss().excluded) continue;
             if (is_root && ranges::find(m_root_excluded, m) != m_root_excluded.end()) continue;
+            if (is_root && !m_root_moves.empty() && ranges::find(m_root_moves, m) == m_root_moves.end()) continue;
 
             bool  is_quiet  = ss().position->is_quiet(m);
             auto& explored  = is_quiet ? explored_quiets : explored_tacticals;
@@ -549,9 +555,8 @@ namespace chepp {
 
     int
     SearchThread::QSearch(int alpha, int beta) {
-        m_statistics.nodes++;
+        count_node(ply());
         ss().pv_len = 0;
-        if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) m_tm.update_time();
 
         const bool              is_pv     = beta - alpha > 1;
         const int               alpha_org = alpha;
@@ -672,6 +677,7 @@ namespace chepp {
     void
     Searcher::stop() {
         m_tm.end_ponder();
+        m_tm.release();
         m_tm.stop();
     }
 
@@ -717,6 +723,7 @@ namespace chepp {
         for (size_t i = 0; i < n; ++i) {
             m_threads.emplace_back(std::make_unique<SearchThread>(
                 params, static_cast<int>(i), m_tm, m_tt, m_states[i]->histories, *m_cache, pos, m_states[i]->network));
+            m_threads.back()->restrict_root(limits.searchmoves);
         }
     }
 
@@ -743,8 +750,8 @@ namespace chepp {
                 workers.emplace_back([t = thread.get()] { t->IterativeDeepening(); });
             }
         } // joins
-        // UCI: no bestmove while pondering, even when the search ended by itself
-        while (m_tm.is_pondering()) {
+        // UCI: no bestmove while pondering or in an infinite search, even when it ended by itself
+        while (m_tm.holding()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
 

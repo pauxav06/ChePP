@@ -151,10 +151,29 @@ namespace chepp {
     void
     UCIEngine::go(const std::string& cmd) {
         TimeManager::UCIConstraints constraints;
+        std::vector<Move>           searchmoves;
         std::istringstream          iss(cmd);
         std::string                 token;
+        bool                        in_searchmoves = false;
+
+        static constexpr std::array<std::string_view, 12> keywords{
+            "searchmoves", "ponder", "wtime", "btime", "winc", "binc", "movestogo", "depth", "nodes", "mate", "movetime", "infinite"};
 
         while (iss >> token) {
+            if (in_searchmoves && ranges::find(keywords, token) == keywords.end()) {
+                const Position& pos  = m_pos.last();
+                const auto      move = uci::parse<Move>(token,
+                                                   uci::MoveContext{.pieces          = pos.pieces(),
+                                                                    .ep_square       = pos.ep_square(),
+                                                                    .castling_rights = pos.castling_rights()});
+                if (move.has_value() && is_legal_move(pos, *move)) {
+                    searchmoves.push_back(*move);
+                } else {
+                    fmt::println(stdout, "info string ignoring searchmove {}", token);
+                }
+                continue;
+            }
+            in_searchmoves = token == "searchmoves";
             if (token == "wtime")
                 iss >> constraints.time[idx(WHITE)];
             else if (token == "btime")
@@ -171,11 +190,17 @@ namespace chepp {
                 iss >> constraints.move_time;
             } else if (token == "ponder") {
                 constraints.ponder = true;
+            } else if (token == "nodes") {
+                iss >> constraints.nodes;
+            } else if (token == "mate") {
+                iss >> constraints.mate;
+            } else if (token == "infinite") {
+                constraints.infinite = true;
             }
         }
 
         // waits for a search that was told to stop and may still be printing its bestmove
-        m_searcher.start(m_pos, m_params.tunables, static_cast<size_t>(m_params.threads), {m_params.tm, constraints});
+        m_searcher.start(m_pos, m_params.tunables, static_cast<size_t>(m_params.threads), {m_params.tm, constraints, searchmoves});
     }
 
     void
@@ -218,7 +243,7 @@ namespace chepp {
             }
             TimeManager::UCIConstraints constraints;
             constraints.depth = depth;
-            nodes += m_searcher.run(m_pos, m_params.tunables, 1, {m_params.tm, constraints});
+            nodes += m_searcher.run(m_pos, m_params.tunables, 1, {m_params.tm, constraints, {}});
         }
         const auto time = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
@@ -258,6 +283,8 @@ namespace chepp {
             fmt::println(stdout, "{}", to_diagram(m_pos.last()));
         } else if (line == "print-nnue") {
             print_nnue();
+        } else if (line.rfind("debug", 0) == 0 || line.rfind("register", 0) == 0) {
+            // accepted, nothing to do
         } else if (line == "stop") {
             stop();
         } else if (line == "ponderhit") {
