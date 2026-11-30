@@ -68,8 +68,14 @@ namespace chepp {
             return m_nodes[i];
         }
 
+        // The network, its accumulators brought up to the current ply. Moves only record that an
+        // update is due; it is applied here, so nodes that never evaluate never pay for it.
         [[nodiscard]] nnue::Network&
         network() {
+            for (int p = m_synced + 1; p <= ply(); ++p) {
+                if (m_updates_network[p]) m_network->update(m_positions[p - 1], m_positions[p]);
+            }
+            m_synced = ply();
             return *m_network;
         }
 
@@ -87,22 +93,19 @@ namespace chepp {
 
 
         void
-        do_move(const Move move, const bool update_nnue) {
-            const int init_ply = ply();
+        do_move(const Move move) {
             m_positions.do_move(move);
-            if (update_nnue && move != Move::none() && move != Move::null()) {
-                m_network->update(m_positions[init_ply], m_positions[ply()]);
-            }
+            m_updates_network[ply()] = move != Move::none() && move != Move::null();
             update_last_node();
         }
 
         void
-        undo_move(const bool update_nnue) {
+        undo_move() {
             assert(ply() > 0);
-            const Move move = m_positions.last().move();
             reset_last_node();
-            if (update_nnue && move != Move::none() && move != Move::null()) {
-                m_network->undo();
+            if (m_synced == ply()) {
+                if (m_updates_network[ply()]) m_network->undo();
+                m_synced = ply() - 1;
             }
             m_positions.undo_move();
         }
@@ -137,6 +140,8 @@ namespace chepp {
 
         Positions                            m_positions;
         std::shared_ptr<nnue::Network> m_network;
+        std::array<bool, MAX_PLY>      m_updates_network{}; // whether the move into a ply changes the accumulators
+        int                            m_synced{0};         // plies whose accumulators the network holds
         std::unique_ptr<Node[]>              m_nodes;
 
         Histories&                           m_histories;

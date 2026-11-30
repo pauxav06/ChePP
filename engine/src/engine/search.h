@@ -237,12 +237,12 @@ namespace chepp {
             return m_search_stack[m_search_stack.ply()];
         }
         void
-        do_move(const Move move, const bool update_nnue = true) {
-            m_search_stack.do_move(move, update_nnue);
+        do_move(const Move move) {
+            m_search_stack.do_move(move);
         }
         void
-        undo_move(const bool update_nnue = true) {
-            m_search_stack.undo_move(update_nnue);
+        undo_move() {
+            m_search_stack.undo_move();
         }
 
         int32_t
