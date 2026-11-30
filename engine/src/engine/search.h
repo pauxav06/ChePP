@@ -523,7 +523,8 @@ namespace chepp {
 
                 int score = 0;
 
-                for (const auto [m, s] : move_selector) {
+                while (const auto pick = move_selector.next()) {
+                    const auto [m, s] = *pick;
                     if (s < move_selector.params().good_capture) continue;
 
                     do_move(m);
@@ -572,7 +573,8 @@ namespace chepp {
         ArrayList<ExploredMove, MoveList::capacity()> explored_quiets;
         ArrayList<ExploredMove, MoveList::capacity()> explored_tacticals;
 
-        for (const auto [m, s] : selector) {
+        while (const auto pick = selector.next()) {
+            const auto [m, s] = *pick;
             if (m == ss().excluded) continue;
 
             bool  is_quiet  = ss().position->is_quiet(m);
@@ -805,7 +807,8 @@ namespace chepp {
         Move best_move  = Move::none();
         int  move_count = 0;
 
-        for (const auto [m, s] : selector) {
+        while (const auto pick = selector.next()) {
+            const auto [m, s] = *pick;
             // skip losing captures once two moves were searched
             if (!in_check && s < selector.params().good_capture && move_count > 1) {
                 continue;

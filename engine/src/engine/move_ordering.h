@@ -5,100 +5,60 @@
 #include "history.h"
 #include "search_stack.h"
 
-namespace chepp {
-    struct MoveSelector {
+#include <optional>
 
+namespace chepp {
+    // Hands out the moves of a node best score first. The TT move is checked against the position
+    // and returned before the other moves are generated.
+    class MoveSelector {
+      public:
         enum class Stage { Search, QSearch, ProbCut };
 
         struct Params {
-            int tt_bonus        = 20'000'000;
-            int killer1_bonus   = 9'000'000;
-            int killer2_bonus   = 8'000'000;
-            int good_capture    = 10'000'000;
+            int tt_bonus      = 20'000'000;
+            int killer1_bonus = 9'000'000;
+            int killer2_bonus = 8'000'000;
+            int good_capture  = 10'000'000;
         };
 
-        // The TT move is returned first, checked against the position, before the other moves are
-        // generated. tactical_only keeps captures and promotions.
+        struct Pick {
+            Move move;
+            int  score;
+        };
+
+        // tactical_only keeps captures and promotions
         MoveSelector(const Stage              stage,
                      const SearchStack::Node& ss,
                      const Params&            params,
                      const bool               tactical_only,
-                     const Move               tt_move = Move::none())
+                     const Move               tt_move)
             : m_stage(stage), m_ss(ss), m_params(params), m_tt_move(tt_move), m_tactical_only(tactical_only) {
             const Position& pos = m_ss.position();
             m_tt_pending        = tt_move.is_ok() && is_pseudo_legal(pos, tt_move) &&
                            (!tactical_only || pos.is_tactical(tt_move)) && is_legal(pos, tt_move);
         }
 
-        [[nodiscard]] bool
-        has_next() {
-            if (m_tt_pending) return true;
-            if (!m_generated) generate();
-            return m_remaining > 0;
-        }
-
-        std::pair<Move, MoveScoreT>
+        [[nodiscard]] std::optional<Pick>
         next() {
-            assert(has_next());
             if (m_tt_pending) {
                 m_tt_pending = false;
-                return {m_tt_move, m_params.tt_bonus};
+                return Pick{m_tt_move, m_params.tt_bonus};
+            }
+            if (!m_generated) {
+                generate();
+            }
+            if (m_remaining == 0) {
+                return std::nullopt;
             }
 
-            size_t     best_idx   = 0;
-            MoveScoreT best_score = m_list[0].score;
+            size_t best = 0;
             for (size_t i = 1; i < m_remaining; ++i) {
-                if (m_list[i].score > best_score) {
-                    best_score = m_list[i].score;
-                    best_idx   = i;
-                }
+                if (m_scores[i] > m_scores[best]) best = i;
             }
-
             --m_remaining;
-            std::swap(m_list[best_idx], m_list[m_remaining]);
-            return {m_list[m_remaining].move, m_list[m_remaining].score};
-        }
-
-        struct iterator {
-            using value_type        = std::pair<Move, MoveScoreT>;
-            using reference         = value_type;
-            using pointer           = void;
-            using difference_type   = std::ptrdiff_t;
-            using iterator_category = std::input_iterator_tag;
-
-            explicit iterator(MoveSelector* stream) : m_stream(stream) {
-            }
-
-            value_type
-            operator*() const {
-                return m_stream->next();
-            }
-
-            iterator&
-            operator++() {
-                return *this;
-            }
-            void
-            operator++(int) {
-                ++(*this);
-            }
-
-            bool
-            operator!=(const iterator&) const {
-                return m_stream && m_stream->has_next();
-            }
-
-          private:
-            MoveSelector* m_stream;
-        };
-
-        iterator
-        begin() {
-            return iterator(this);
-        }
-        iterator
-        end() {
-            return iterator(nullptr);
+            std::swap(m_moves[best], m_moves[m_remaining]);
+            std::swap(m_scores[best], m_scores[m_remaining]);
+            return Pick{m_moves[m_remaining], m_scores[m_remaining]};
         }
 
         [[nodiscard]] const Params&
@@ -107,63 +67,53 @@ namespace chepp {
         }
 
       private:
-        MoveScoreT
-        score_move(const Move m) const {
-            const Piece attacker = m_ss.position->piece_at(m.from_sq());
-            const Piece victim   = m_ss.position->is_capture(m) ? m_ss.position->captured_by_move(m) : NO_PIECE;
-
-            MoveScoreT score = 0;
-
-            switch (m_stage) {
-                case Stage::Search: {
-                    if (m == m_ss.killer1) {
-                        score += m_params.killer1_bonus;
-                        break;
-                    }
-                    if (m == m_ss.killer2) {
-                        score += m_params.killer2_bonus;
-                        break;
-                    }
-                    if (m_ss.position->is_quiet(m)) {
-                        score += m_ss.history->at(m_ss.position(), m).value();
-                        if (m_ss.continuation_history != nullptr) score += m_ss.continuation_history->at(m_ss.position(), m).value();
-                        if (m_ss.prev != nullptr && m_ss.prev->continuation_history != nullptr)
-                            score += m_ss.prev->continuation_history->at(m_ss.position(), m).value();
-                        break;
-                    }
-                }
-                    [[fallthrough]];
-                case Stage::ProbCut:
-                case Stage::QSearch: {
-                    if (victim != NO_PIECE) {
-                        score += mvv_lva(type_of(attacker), type_of(victim)) + HistoryBonus::max() +
-                                 m_params.good_capture * as_int(see(m_ss.position(), m) > -107) +
-                                 m_ss.capture_history->at(m_ss.position(), m).value();
-                    }
-                    if (m.type_of() == PROMOTION) {
-                        // queen promotions rank with good captures, under-promotions last
-                        score += m.promotion_type() == QUEEN ? m_params.good_capture + piece_value(QUEEN)
-                                                             : -m_params.good_capture;
-                    }
-                }
-            }
-            return score;
-        }
-
-        static int
-        mvv_lva(const PieceType attacker, const PieceType victim) {
-            return static_cast<int>(idx(victim)) * 10 + static_cast<int>(idx(KING) - idx(attacker));
-        }
-
         void
         generate() {
             m_generated         = true;
             const Position& pos = m_ss.position();
             for (const Move m : pseudo_legal_moves(pos)) {
                 if (m == m_tt_move || (m_tactical_only && !pos.is_tactical(m)) || !is_legal(pos, m)) continue;
-                m_list.push_back({m, score_move(m)});
+                m_moves[m_remaining]  = m;
+                m_scores[m_remaining] = score(m);
+                ++m_remaining;
             }
-            m_remaining = m_list.size();
+        }
+
+        [[nodiscard]] int
+        score(const Move m) const {
+            const Position& pos = m_ss.position();
+            if (m_stage == Stage::Search) {
+                if (m == m_ss.killer1) return m_params.killer1_bonus;
+                if (m == m_ss.killer2) return m_params.killer2_bonus;
+                if (pos.is_quiet(m)) return quiet_score(pos, m);
+            }
+
+            int score = 0;
+            if (pos.is_capture(m)) {
+                const PieceType attacker = type_of(pos.piece_at(m.from_sq()));
+                const PieceType victim   = type_of(pos.captured_by_move(m));
+                score += mvv_lva(attacker, victim) + HistoryBonus::max() +
+                         m_params.good_capture * as_int(see(pos, m) > -107) + m_ss.capture_history->at(pos, m).value();
+            }
+            if (m.type_of() == PROMOTION) {
+                // queen promotions rank with good captures, under-promotions last
+                score += m.promotion_type() == QUEEN ? m_params.good_capture + piece_value(QUEEN) : -m_params.good_capture;
+            }
+            return score;
+        }
+
+        [[nodiscard]] int
+        quiet_score(const Position& pos, const Move m) const {
+            int score = m_ss.history->at(pos, m).value();
+            if (m_ss.continuation_history != nullptr) score += m_ss.continuation_history->at(pos, m).value();
+            if (m_ss.prev != nullptr && m_ss.prev->continuation_history != nullptr)
+                score += m_ss.prev->continuation_history->at(pos, m).value();
+            return score;
+        }
+
+        static int
+        mvv_lva(const PieceType attacker, const PieceType victim) {
+            return static_cast<int>(idx(victim)) * 10 + static_cast<int>(idx(KING) - idx(attacker));
         }
 
         Stage                    m_stage;
@@ -173,8 +123,9 @@ namespace chepp {
         bool                     m_tactical_only;
         bool                     m_tt_pending{false};
         bool                     m_generated{false};
-        ScoredMoveList           m_list;
-        size_t                   m_remaining{0};
+        std::array<Move, MAX_MOVES> m_moves;
+        std::array<int, MAX_MOVES>  m_scores;
+        size_t                      m_remaining{0};
     };
 } // namespace chepp
 

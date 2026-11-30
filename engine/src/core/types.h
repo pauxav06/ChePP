@@ -684,32 +684,6 @@ namespace chepp {
 
     using MoveList = ArrayList<Move, MAX_MOVES>;
 
-    using MoveScoreT = int;
-
-    struct ScoredMove {
-        Move       move{};
-        MoveScoreT score{};
-    };
-
-    struct ScoredMoveList : ArrayList<ScoredMove, MoveList::capacity()> {
-        using Base = ArrayList<ScoredMove, MoveList::capacity()>;
-        using Base::push_back;
-        using Base::operator[];
-        using Base::begin;
-        using Base::end;
-        using Base::size;
-
-        ScoredMoveList() = default;
-
-        template <typename ScoringFn, ranges::range Range>
-            requires std::is_invocable_r_v<MoveScoreT, ScoringFn, Move>
-        ScoredMoveList(Range&& move_list, ScoringFn&& scoring_fn) {
-            for (auto&& move : move_list) {
-                push_back({move, scoring_fn(move)});
-            }
-        }
-    };
-
     template <typename Container>
     struct RandomAccessHandle {
         using container_type = std::remove_reference_t<Container>;
@@ -756,22 +730,5 @@ namespace chepp {
             return !(*this == other);
         }
     };
-    template <typename Pred1, typename Pred2>
-    auto
-    or_predicate(Pred1 a, Pred2 b) {
-        return [=](auto&& x) { return a(x) || b(x); };
-    }
-
-    template <std::size_t N, typename F, std::size_t... I>
-    constexpr auto
-    create_array_impl(F&& func, std::index_sequence<I...>) {
-        return std::array<std::invoke_result_t<F, std::size_t>, N>{{func(I)...}};
-    }
-
-    template <std::size_t N, typename F>
-    constexpr auto
-    create_array(F&& func) {
-        return create_array_impl<N>(std::forward<F>(func), std::make_index_sequence<N>{});
-    }
 } // namespace chepp
 #endif
