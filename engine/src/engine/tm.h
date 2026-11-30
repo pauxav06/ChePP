@@ -27,7 +27,7 @@ class TimeManager {
     };
 
     struct Params {
-        int moves_to_go{20};          // assumed when the GUI does not send movestogo
+        int moves_to_go{14};          // assumed when the GUI does not send movestogo
         int min_time{1};              // ms
         int max_time{60 * 1000 * 60}; // ms
         int safety_margin{50};        // ms kept back for GUI / IO overhead
@@ -36,6 +36,7 @@ class TimeManager {
         int hard_max_pct{40};         // hard limit never exceeds this share of the remaining time
 
         // soft limit scaling after each iteration, in hundredths (search.cpp, time_scale)
+        int iter_start_pct{60};                                   // no new iteration past this share of the scaled soft limit
         int scale_min_depth{6};                                   // no scaling before this depth
         std::array<int, 5> stability_pct{200, 130, 105, 90, 80}; // by iterations the best move stayed
         int node_base{150};                                       // node scale = (base - best move's node share) * mult

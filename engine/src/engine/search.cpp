@@ -80,7 +80,9 @@ namespace chepp {
                 }
                 std::fflush(stdout);
 
-                if (m_tm.soft_limit_reached(time_scale(depth, stability, score_drop))) {
+                // the next iteration usually costs more than all previous ones: do not start it late
+                const double start_limit = time_scale(depth, stability, score_drop) * m_tm.params().iter_start_pct / 100.0;
+                if (m_tm.soft_limit_reached(start_limit)) {
                     m_tm.stop();
                 }
                 // go mate: done once a mate within the asked number of moves is found
