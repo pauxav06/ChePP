@@ -32,7 +32,7 @@ namespace chepp {
 
             int nmp_depth{3};
             int nmp_improving_margin{76};
-            int nmp_base_reduction{3};
+            int nmp_base_reduction{4};
             int nmp_depth_div{3};
             int nmp_eval_div{200};
 
@@ -54,7 +54,7 @@ namespace chepp {
             int see_capture_depth{6};
             int see_capture_margin{15};
             int see_quiet_depth{8};
-            int see_quiet_margin{50};
+            int see_quiet_margin{62};
 
             int fp_depth{8};
             int fp_base{100};
@@ -69,10 +69,10 @@ namespace chepp {
             int singular_max_double{2};
 
             int lmr_quiet_base{20};    // hundredths
-            int lmr_quiet_div{355};    // hundredths
+            int lmr_quiet_div{334};    // hundredths
             int lmr_noisy_base{135};   // hundredths
             int lmr_noisy_div{275};    // hundredths
-            int lmr_history_div{4000};
+            int lmr_history_div{5070};
             int lmr_deeper_base{70};
             int lmr_deeper_mult{12};
             int lmr_cutnode{1};
