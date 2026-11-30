@@ -11,10 +11,8 @@
 
 #include <array>
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -249,8 +247,6 @@ namespace chepp {
 
         int32_t
         evaluate() {
-            // assert(!ss().position->in_check(ss().position->side_to_move()));
-            // assert(!is_draw());
 
             auto eval = ss().network->forward(ss().position->side_to_move());
             // below the tablebase and mate score bands

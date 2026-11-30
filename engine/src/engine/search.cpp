@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <thread>
+#include <unordered_map>
 
 namespace chepp {
     void
@@ -173,7 +174,6 @@ namespace chepp {
 
     int
     SearchThread::Negamax(int depth, int alpha, int beta, bool cutnode) {
-        // assert(depth >= 0);
 
         // quiescence search supposed to prevent horizon effect
         if (depth <= 0) return QSearch(alpha, beta);
