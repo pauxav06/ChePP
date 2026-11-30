@@ -36,6 +36,7 @@ namespace chepp {
             int nmp_improving_margin{76};
             int nmp_base_reduction{3};
             int nmp_depth_div{3};
+            int nmp_eval_div{200};
 
             int probcut_depth{3};
             int probcut_margin{100};
@@ -106,6 +107,7 @@ namespace chepp {
             f("NmpImprovingMargin", p.nmp_improving_margin, 0, 200);
             f("NmpBaseReduction", p.nmp_base_reduction, 1, 6);
             f("NmpDepthDiv", p.nmp_depth_div, 1, 8);
+            f("NmpEvalDiv", p.nmp_eval_div, 50, 1000);
             f("ProbcutDepth", p.probcut_depth, 2, 10);
             f("ProbcutMargin", p.probcut_margin, 20, 400);
             f("ProbcutReduction", p.probcut_reduction, 2, 6);

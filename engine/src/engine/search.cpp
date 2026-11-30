@@ -269,7 +269,7 @@ namespace chepp {
                 (!tt_hit.has_value() || tt_hit->bound == TT::LOWER || eval >= beta)) {
                 assert(pos->move().is_ok());
 
-                int reduction = sp.nmp_base_reduction + depth / sp.nmp_depth_div;
+                int reduction = sp.nmp_base_reduction + depth / sp.nmp_depth_div + std::clamp((eval - beta) / sp.nmp_eval_div, 0, 3);
 
                 do_move(Move::null());
                 int score = -Negamax(depth - reduction, -beta, -beta + 1, !cutnode);
