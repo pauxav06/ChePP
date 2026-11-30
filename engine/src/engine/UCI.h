@@ -541,61 +541,41 @@ namespace chepp {
             m_network->print();
         }
 
+        // Searches fixed positions to a fixed depth on one thread; the node total is a signature of
+        // the search that only changes when the search does.
         void
-        bench() {
-            /**
-            static constexpr int n_positions = 10; // just to not get messed up by cache
-            Positions            pos;
-            auto                 err = pos.set_fen(start_fen);
-            chepp::nnue::Accumulators   accum{pos.last()};
-            for (int i = 0; i < n_positions; i++) {
-                auto moves = legal_moves(pos.last());
-                pos.do_move(moves[0]);
-                accum.do_move(pos[pos.ply() - 1], pos.last());
-            }
-            auto& rng     = prng::thread_local_gen();
-            auto  distrib = std::uniform_int_distribution<int8_t>(0, 9);
-
-            volatile int64_t tot{0};
-            constexpr size_t n_iterations = 1'000'000;
-
-            auto start = std::chrono::high_resolution_clock::now();
-            for (size_t i = 0; i < n_iterations; i++) {
-                tot += chepp::nnue::network.evaluate(accum[distrib(rng)], WHITE);
-            }
-            auto end = std::chrono::high_resolution_clock::now();
-            auto ms  = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-            auto ns  = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start);
-
-            stdout << "Time for " << n_iterations << " evaluations: " << ms.count()
-                      << " (" << ns.count() / n_iterations << " ns/it) (tot "<<  tot <<  ")"
-                      << std::endl;
-
-            start = std::chrono::high_resolution_clock::now();
-            for (size_t i = 0; i < n_iterations; i++) {
-                chepp::nnue::Accumulator::bench_refresh(pos[distrib(rng)]);
-            }
-            end = std::chrono::high_resolution_clock::now();
-            ms  = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-            ns  = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start);
-
-            stdout << "time for " << n_iterations << " refreshes: " << ms.count()
-                      << " (" << ns.count() / n_iterations << " ns/it) (tot "<<  tot <<  ")"
-                      << std::endl;
-
-                      **/
-
-
+        bench(const int depth) {
+            static constexpr std::array<std::string_view, 8> fens{
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+                "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+                "6k1/ppp2p2/2p5/4Pqbb/2P4p/1P2Q2P/P4BPK/4N3 w - - 0 33",
+                "2r3k1/1pqnbp2/p1rp1np1/P2Np1Bp/4P2P/1N1R1PP1/1PPRQ1K1/8 b - - 23 39",
+                "8/4Q3/2p5/2k2p2/p3p3/1bq3PP/rr4N1/5B1K b - - 17 57",
+                "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1",
+            };
             if (m_state != Waiting) {
                 return;
             }
+            uint64_t nodes = 0;
+            uint64_t time  = 0;
+            for (const std::string_view fen : fens) {
+                ucinewgame();
+                if (!m_pos.set_fen<true>(std::string{fen})) {
+                    fmt::println(stderr, "error: bad bench fen {}", fen);
+                    return;
+                }
+                TimeManager::UCIConstraints constraints;
+                constraints.depth = depth;
+                m_thread_handler.set(1, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, *m_network);
+                const auto [n, t] = m_thread_handler.start([] {});
+                nodes += n;
+                time += t;
+            }
             ucinewgame();
-            TimeManager::UCIConstraints constraints;
-            constraints.depth = 10;
-            m_thread_handler.set(m_params.threads, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, *m_network);
-            auto [nps, time] = m_thread_handler.start([] {});
-            fmt::println(stdout, "Nodes searched: {}", nps);
-            fmt::println(stdout, "Nodes/second: {}", nps * 1000 / std::max<uint64_t>(time, 1));
+            fmt::println(stdout, "{} nodes {} nps", nodes, nodes * 1000 / std::max<uint64_t>(time, 1));
+            std::fflush(stdout);
         }
 
         void
@@ -619,8 +599,9 @@ namespace chepp {
                     fmt::println(stderr, "error: unknown option or invalid value");
             } else if (line == "evaluate" || line == "eval") {
                 eval();
-            } else if (line == "bench") {
-                bench();
+            } else if (line == "bench" || line.rfind("bench ", 0) == 0) {
+                const int depth = line.size() > 6 ? std::atoi(line.c_str() + 6) : 12;
+                bench(depth > 0 ? depth : 12);
             } else if (line == "print") {
                 fmt::println(stdout, "{}", to_diagram(m_pos.last()));
             } else if (line == "print-nnue") {
