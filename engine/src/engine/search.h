@@ -314,7 +314,10 @@ namespace chepp {
         }
 
         [[nodiscard]] double
-        time_scale(int depth, int stability, int score_drop) const;
+        time_scale(int depth, int stability, int score_drop, bool easy) const;
+
+        [[nodiscard]] bool
+        is_easy_move(int depth, int score);
         void
         set_root_best();
 

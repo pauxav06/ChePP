@@ -55,6 +55,9 @@ namespace chepp {
             add_spin("TmHardMaxPct", m_params.tm.hard_max_pct, 10, 80);
             add_spin("TmScaleMinDepth", m_params.tm.scale_min_depth, 1, 20);
             add_spin("TmIterStartPct", m_params.tm.iter_start_pct, 20, 150);
+            add_spin("TmEasyDepth", m_params.tm.easy_depth, 4, 20);
+            add_spin("TmEasyMargin", m_params.tm.easy_margin, 30, 600);
+            add_spin("TmEasyPct", m_params.tm.easy_pct, 10, 100);
             for (size_t i = 0; i < m_params.tm.stability_pct.size(); ++i) {
                 m_param_handler.add<EngineParamSpin>(fmt::format("TmStability{}", i), m_params.tm.stability_pct[i],
                                                      m_params.tm.stability_pct[i], 20, 400);

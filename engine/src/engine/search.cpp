@@ -10,6 +10,8 @@ namespace chepp {
         m_statistics.t_start = std::chrono::high_resolution_clock::now();
         Move prev_best       = Move::none();
         int  stability       = 0;
+        bool easy_checked    = false;
+        bool easy            = false;
 
         const int n_legal = m_root_moves.empty() ? static_cast<int>(legal_moves(m_search_stack[0].position()).size())
                                                  : static_cast<int>(m_root_moves.size());
@@ -80,8 +82,14 @@ namespace chepp {
                 }
                 std::fflush(stdout);
 
+                const TimeManager::Params& tp = m_tm.params();
+                if (!easy_checked && m_tm.has_time_limit() && m_parameters.multipv == 1 && depth >= tp.easy_depth &&
+                    stability >= 2) {
+                    easy_checked = true;
+                    easy         = is_easy_move(depth, eval);
+                }
                 // the next iteration usually costs more than all previous ones: do not start it late
-                const double start_limit = time_scale(depth, stability, score_drop) * m_tm.params().iter_start_pct / 100.0;
+                const double start_limit = time_scale(depth, stability, score_drop, easy) * tp.iter_start_pct / 100.0;
                 if (m_tm.soft_limit_reached(start_limit)) {
                     m_tm.stop();
                 }
@@ -98,7 +106,7 @@ namespace chepp {
     }
 
     double
-    SearchThread::time_scale(const int depth, const int stability, const int score_drop) const {
+    SearchThread::time_scale(const int depth, const int stability, const int score_drop, const bool easy) const {
         const TimeManager::Params& p = m_tm.params();
         if (depth < p.scale_min_depth || m_root_best_move == Move::none()) {
             return 1.0;
@@ -109,7 +117,20 @@ namespace chepp {
         const double drop_scale =
             std::clamp(1.0 + static_cast<double>(score_drop) / p.drop_div, p.drop_min / 100.0, p.drop_max / 100.0);
 
-        return p.stability_pct[static_cast<size_t>(stability)] / 100.0 * node_scale * drop_scale;
+        const double easy_scale = easy ? p.easy_pct / 100.0 : 1.0;
+        return p.stability_pct[static_cast<size_t>(stability)] / 100.0 * node_scale * drop_scale * easy_scale;
+    }
+
+    // Whether every root move other than the best one is worse by the easy margin, from a search at
+    // half the depth with the best move left out.
+    bool
+    SearchThread::is_easy_move(const int depth, const int score) {
+        if (std::abs(score) >= MATE_IN_MAX_PLY) return false;
+        const int beta = score - m_tm.params().easy_margin;
+        m_root_excluded.assign(1, m_root_best_move);
+        const int value = negamax(depth / 2, beta - 1, beta, false);
+        m_root_excluded.clear();
+        return !m_tm.should_stop() && value < beta;
     }
 
     void
@@ -185,6 +206,9 @@ namespace chepp {
         const int         alpha_org = alpha;
         const bool        is_pv     = beta - alpha > 1;
         const bool        is_root   = ply() == 0;
+        // a root search that leaves out some moves (MultiPV lines, the easy move check) does not
+        // describe the position: no TT cutoff or store, no correction update
+        const bool        partial_root = is_root && !m_root_excluded.empty();
         const bool        in_check  = ss().position->in_check(ss().position->side_to_move());
         Positions::Handle pos       = ss().position;
         bool              improving = false;
@@ -218,7 +242,7 @@ namespace chepp {
         auto       tt_hit   = m_tt.probe(ss().position->hash());
         const Move tt_move  = tt_hit.has_value() ? tt_hit->move : Move::none();
         const int  tt_score = tt_hit.has_value() ? TT::read_score(tt_hit->score, ply()) : 0;
-        if (!is_pv && tt_hit.has_value() && ss().excluded == Move::none() && tt_hit->depth >= depth) {
+        if (!is_pv && !partial_root && tt_hit.has_value() && ss().excluded == Move::none() && tt_hit->depth >= depth) {
             if (tt_hit->bound == TT::EXACT || (tt_hit->bound == TT::LOWER && tt_score >= beta) ||
                 (tt_hit->bound == TT::UPPER && tt_score <= alpha)) {
                 m_statistics.tt_hits++;
@@ -455,7 +479,7 @@ namespace chepp {
         TT::Bound bound = (best_score >= beta)                  ? TT::LOWER
                           : (best_score <= alpha_org || !is_pv) ? TT::UPPER
                                                                 : TT::EXACT;
-        if (ss().excluded == Move::none() && !m_tm.should_stop())
+        if (ss().excluded == Move::none() && !partial_root && !m_tm.should_stop())
             m_tt.store(ss().position->hash(),
                         static_cast<uint16_t>(depth),
                         static_cast<int16_t>(TT::store_score(best_score, ply())),
@@ -467,7 +491,7 @@ namespace chepp {
             ss().best_move = local_best_move;
         }
 
-        if (!in_check && ss().excluded == Move::none() && !m_tm.should_stop() &&
+        if (!in_check && ss().excluded == Move::none() && !partial_root && !m_tm.should_stop() &&
             (local_best_move == Move::none() || !pos->is_capture(local_best_move)) &&
             !(bound == TT::LOWER && best_score <= ss().static_eval) &&
             !(bound == TT::UPPER && best_score >= ss().static_eval) && std::abs(best_score) < MATE_IN_MAX_PLY) {

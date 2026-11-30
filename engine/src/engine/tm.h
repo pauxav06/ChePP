@@ -37,6 +37,9 @@ class TimeManager {
 
         // soft limit scaling after each iteration, in hundredths (search.cpp, time_scale)
         int iter_start_pct{60};                                   // no new iteration past this share of the scaled soft limit
+        int easy_depth{8};                                        // easy move check from this depth on
+        int easy_margin{150};                                     // every other move this much worse: easy move
+        int easy_pct{40};                                         // soft limit scale of an easy move
         int scale_min_depth{6};                                   // no scaling before this depth
         std::array<int, 5> stability_pct{200, 130, 105, 90, 80}; // by iterations the best move stayed
         int node_base{150};                                       // node scale = (base - best move's node share) * mult
