@@ -19,7 +19,9 @@
 #include <vector>
 
 namespace chepp {
-    struct SearchThread {
+    // One thread of a search: iterative deepening from the root of its own copy of the game.
+    class SearchThread {
+      public:
         // values in hundredths are divided by 100 where they are used
         struct Parameters {
             int asp_depth{8};
@@ -162,27 +164,9 @@ namespace chepp {
                               const Cache&                                cache,
                               const Positions&                            pos,
                               const std::shared_ptr<nnue::Network>& network)
-            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(histories.correction),
+            : m_thread_id(id), m_parameters(parameters), m_tm(tm), m_tt(tt), m_correction(histories.correction),
               m_cache(cache), m_search_stack(pos, network, histories) {
         }
-        // control
-        int        m_thread_id;
-        Parameters m_parameters;
-        Positions m_base_pos;
-        // shared states
-        TimeManager&       m_tm;
-        TT&                m_tt;
-        CorrectionHistory& m_correction;
-        const Cache& m_cache;
-        // thread local states
-        Statistics  m_statistics;
-        SearchStack m_search_stack;
-        Move        root_best_move;
-        std::vector<Move> root_pv{};
-        std::vector<Move> m_root_excluded{}; // root moves skipped: the lines already found this iteration
-        int         completed_depth{0};
-        int         root_score{-INF};
-        std::array<uint64_t, 4096> m_root_move_nodes{};
 
         [[nodiscard]] static std::unique_ptr<Cache>
         make_cache(const Parameters& p) {
@@ -202,6 +186,35 @@ namespace chepp {
             }
             return cache;
         }
+
+        void
+        IterativeDeepening();
+
+        // the result of the last completed iteration
+        [[nodiscard]] Move                     best_move() const { return root_best_move; }
+        [[nodiscard]] const std::vector<Move>& pv() const { return root_pv; }
+        [[nodiscard]] int                      depth() const { return completed_depth; }
+        [[nodiscard]] int                      score() const { return root_score; }
+        [[nodiscard]] uint64_t                 nodes() const { return m_statistics.nodes; }
+
+      private:
+        int        m_thread_id;
+        Parameters m_parameters;
+        // shared states
+        TimeManager&       m_tm;
+        TT&                m_tt;
+        CorrectionHistory& m_correction;
+        const Cache& m_cache;
+        // thread local states
+        Statistics  m_statistics;
+        SearchStack m_search_stack;
+        Move        root_best_move;
+        std::vector<Move> root_pv{};
+        std::vector<Move> m_root_excluded{}; // root moves skipped: the lines already found this iteration
+        int         completed_depth{0};
+        int         root_score{-INF};
+        std::array<uint64_t, 4096> m_root_move_nodes{};
+
 
         [[nodiscard]] int
         ply() const {
@@ -283,9 +296,6 @@ namespace chepp {
             if (score <= MATED_IN_MAX_PLY) return fmt::format("mate {}", -(score - MATED) / 2);
             return fmt::format("cp {}", score);
         }
-
-        void
-        IterativeDeepening();
 
         [[nodiscard]] double
         time_scale(int depth, int stability, int score_drop) const;

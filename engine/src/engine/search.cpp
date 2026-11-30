@@ -10,7 +10,7 @@ namespace chepp {
         Move prev_best       = Move::none();
         int  stability       = 0;
 
-        const int n_legal = static_cast<int>(legal_moves(m_base_pos.last()).size());
+        const int n_legal = static_cast<int>(legal_moves(m_search_stack[0].position()).size());
         const int n_lines = m_thread_id == 0 ? std::clamp(m_parameters.multipv, 1, std::max(n_legal, 1)) : 1;
 
         struct Line {
@@ -749,13 +749,13 @@ namespace chepp {
         }
 
         const SearchThread* best     = best_thread();
-        Move                bestmove = best != nullptr ? best->root_best_move : Move::none();
+        Move                bestmove = best != nullptr ? best->best_move() : Move::none();
         Move                ponder   = Move::none();
-        if (best != nullptr && best->root_pv.size() >= 2 && best->root_pv.front() == bestmove) {
-            ponder = best->root_pv[1];
+        if (best != nullptr && best->pv().size() >= 2 && best->pv().front() == bestmove) {
+            ponder = best->pv()[1];
         }
         uint64_t nodes = 0;
-        for (const auto& t : m_threads) nodes += t->m_statistics.nodes;
+        for (const auto& t : m_threads) nodes += t->nodes();
         m_threads.clear();
 
         // UCI requires a bestmove even when the search found none (stopped early, mate, stalemate)
@@ -785,22 +785,22 @@ namespace chepp {
 
         int min_score = INF;
         for (const auto& t : m_threads) {
-            if (t->completed_depth > 0) min_score = std::min(min_score, t->root_score);
+            if (t->depth() > 0) min_score = std::min(min_score, t->score());
         }
 
         std::unordered_map<Move, int64_t> votes;
         for (const auto& t : m_threads) {
-            if (t->completed_depth == 0) continue;
-            votes[t->root_best_move] += static_cast<int64_t>(t->root_score - min_score + 14) * t->completed_depth;
+            if (t->depth() == 0) continue;
+            votes[t->best_move()] += static_cast<int64_t>(t->score() - min_score + 14) * t->depth();
         }
 
         for (const auto& t : m_threads) {
-            if (t->completed_depth == 0 || t->root_best_move == Move::none()) continue;
-            if (best->completed_depth == 0 || best->root_best_move == Move::none()) {
+            if (t->depth() == 0 || t->best_move() == Move::none()) continue;
+            if (best->depth() == 0 || best->best_move() == Move::none()) {
                 best = t.get();
-            } else if (t->root_score >= MATE_IN_MAX_PLY || best->root_score >= MATE_IN_MAX_PLY) {
-                if (t->root_score > best->root_score) best = t.get();
-            } else if (votes[t->root_best_move] > votes[best->root_best_move]) {
+            } else if (t->score() >= MATE_IN_MAX_PLY || best->score() >= MATE_IN_MAX_PLY) {
+                if (t->score() > best->score()) best = t.get();
+            } else if (votes[t->best_move()] > votes[best->best_move()]) {
                 best = t.get();
             }
         }
