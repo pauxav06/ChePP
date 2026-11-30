@@ -201,6 +201,9 @@ namespace chepp::utils {
 #endif
     }
 
+    // high 64 bits of the 128-bit product a * b
+    [[nodiscard]] uint64_t mul_hi64(uint64_t a, uint64_t b) noexcept;
+
     // https://en.cppreference.com/w/cpp/numeric/byteswap.html
     template<std::integral T>
     constexpr T byteswap(T value) noexcept

@@ -28,7 +28,7 @@ function(generate_magics)
     set(${DUMP_BIN} ${BIN} PARENT_SCOPE)
 endfunction()
 
-add_library(ChePP_core STATIC attacks.cpp display.cpp movegen.cpp position.cpp positions.cpp rules.cpp see.cpp tb.cpp)
+add_library(ChePP_core STATIC attacks.cpp display.cpp movegen.cpp position.cpp positions.cpp rules.cpp see.cpp tb.cpp utils.cpp)
 
 set(GEN_DIR       ${CMAKE_CURRENT_BINARY_DIR})
 set(ASSETS lines from_to magic_rooks_pext magic_bishops_pext magic_rooks magic_bishops)
@@ -42,7 +42,7 @@ endforeach ()
 target_include_directories(ChePP_core PUBLIC ${GEN_DIR})
 
 target_compile_definitions(ChePP_core PUBLIC TB_NO_THREADS=1 CHEPP_USE_TB=1)
-target_link_libraries(ChePP_core PRIVATE options warnings optimization target noexcept)
+target_link_libraries(ChePP_core PRIVATE options warnings optimization target noexcept hwy)
 target_link_libraries(ChePP_core PUBLIC compat)
 target_include_directories(ChePP_core PRIVATE ${fathom_SOURCE_DIR}/src)
 target_include_directories(ChePP_core PUBLIC include ${hedley_SOURCE_DIR})

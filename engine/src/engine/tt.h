@@ -5,9 +5,6 @@
 #include "format.h"
 
 #include <bit>
-#if defined(_MSC_VER) && !defined(__clang__)
-#include <intrin.h>
-#endif
 #include <optional>
 #include <vector>
 
@@ -181,23 +178,13 @@ namespace chepp {
             return slot.depth - 8 * age;
         }
 
-        [[nodiscard]] static uint64_t
-        mul_hi(const uint64_t a, const uint64_t b) {
-#if defined(_MSC_VER) && !defined(__clang__)
-            return __umulh(a, b);
-#else
-            __extension__ using u128 = unsigned __int128;
-            return static_cast<uint64_t>((static_cast<u128>(a) * b) >> 64);
-#endif
-        }
-
         [[nodiscard]] const Cluster&
         cluster(const zobrist::Hash hash) const {
-            return m_clusters[mul_hi(hash, m_clusters.size())];
+            return m_clusters[utils::mul_hi64(hash, m_clusters.size())];
         }
         [[nodiscard]] Cluster&
         cluster(const zobrist::Hash hash) {
-            return m_clusters[mul_hi(hash, m_clusters.size())];
+            return m_clusters[utils::mul_hi64(hash, m_clusters.size())];
         }
 
         uint8_t              m_generation{0};
