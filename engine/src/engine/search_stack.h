@@ -85,11 +85,6 @@ namespace chepp {
             return m_nodes[ply() + 1];
         }
 
-        // a node `plies` deeper than the current one, nullptr past the end of the stack
-        [[nodiscard]] Node*
-        below(const int plies) {
-            return ply() + plies < MAX_PLY ? &m_nodes[ply() + plies] : nullptr;
-        }
 
         void
         do_move(const Move move, const bool update_nnue) {
