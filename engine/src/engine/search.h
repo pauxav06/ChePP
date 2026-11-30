@@ -887,8 +887,8 @@ namespace chepp {
 
         while (const auto pick = selector.next()) {
             const auto [m, s] = *pick;
-            // skip losing captures once two moves were searched
-            if (!in_check && s < selector.params().good_capture && move_count > 1) {
+            // losing captures cannot raise the stand pat
+            if (!in_check && s < selector.params().good_capture) {
                 continue;
             }
 
