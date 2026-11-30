@@ -36,6 +36,9 @@ class NetworkHandle {
         m_worker = {}; // stop and join the tuning thread before the members it uses
     }
 
+    // changes whenever the kernels change, so networks made by get() can be renewed
+    [[nodiscard]] uint64_t version() const noexcept { return m_version.load(); }
+
     [[nodiscard]] std::shared_ptr<Network> get() const noexcept {
         std::scoped_lock lock{m_mtx};
         return std::make_shared<Network>(m_kernels);
@@ -56,6 +59,7 @@ class NetworkHandle {
             if (res) {
                 std::scoped_lock lock{m_mtx};
                 m_kernels = std::move(*res);
+                ++m_version;
                 fmt::println(stdout, "info string tuning successful");
             } else {
                 fmt::println(stdout, "info string tuning aborted");
@@ -74,6 +78,7 @@ class NetworkHandle {
         if (res) {
             std::scoped_lock lock{m_mtx};
             m_kernels = std::move(*res);
+            ++m_version;
         }
         m_tuning = false;
         return res.has_value();
@@ -85,6 +90,7 @@ class NetworkHandle {
     Kernels            m_kernels{};
     mutable std::mutex m_mtx{};
     std::atomic_bool   m_tuning{false};
+    std::atomic<uint64_t> m_version{0};
     std::jthread       m_worker{};
 };
 

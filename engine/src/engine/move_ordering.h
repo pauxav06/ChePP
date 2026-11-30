@@ -19,6 +19,8 @@ namespace chepp {
             int killer1_bonus = 9'000'000;
             int killer2_bonus = 8'000'000;
             int good_capture  = 10'000'000;
+
+            bool operator==(const Params&) const = default;
         };
 
         struct Pick {

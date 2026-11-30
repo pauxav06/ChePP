@@ -76,6 +76,8 @@ namespace chepp {
             int lmr_deeper_mult{12};
 
             MoveSelector::Params scoring_parameters{};
+
+            bool operator==(const Parameters&) const = default;
         };
 
         // Calls f(name, value, min, max) for every tunable search parameter.
@@ -140,11 +142,11 @@ namespace chepp {
                               TimeManager*                                tm,
                               TT*                                         tt,
                               Histories&                                  histories,
+                              const Cache&                                cache,
                               const Positions&                            pos,
                               const std::shared_ptr<nnue::Network>& network)
             : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(&histories.correction),
-              m_search_stack(pos, network, histories) {
-            init_cache();
+              m_cache(cache), m_search_stack(pos, network, histories) {
         }
         // control
         int        m_thread_id;
@@ -154,8 +156,8 @@ namespace chepp {
         TimeManager* m_tm;
         TT*          m_tt;
         CorrectionHistory* m_correction;
+        const Cache& m_cache;
         // thread local states
-        Cache       m_cache;
         Statistics  m_statistics;
         SearchStack m_search_stack;
         Move        root_best_move;
@@ -163,22 +165,23 @@ namespace chepp {
         int         root_score{-INF};
         std::array<uint64_t, 4096> m_root_move_nodes{};
 
-        void
-        init_cache() {
-            const Parameters& p = m_parameters;
+        [[nodiscard]] static std::unique_ptr<Cache>
+        make_cache(const Parameters& p) {
+            auto cache = std::make_unique<Cache>();
             for (int d = 1; d < MAX_MOVES; ++d) {
-                const int dd       = std::min(d, 8) * std::min(d, 8);
-                m_cache.lmp[0][d] = (p.lmp_base + p.lmp_mult * dd) / 100;
-                m_cache.lmp[1][d] = (p.lmp_improving_base + p.lmp_improving_mult * dd) / 100;
+                const int dd      = std::min(d, 8) * std::min(d, 8);
+                cache->lmp[0][d] = (p.lmp_base + p.lmp_mult * dd) / 100;
+                cache->lmp[1][d] = (p.lmp_improving_base + p.lmp_improving_mult * dd) / 100;
             }
 
             for (int d = 1; d < MAX_PLY; ++d) {
                 for (int m = 1; m < MAX_MOVES; ++m) {
-                    const double lm   = std::log(m) * std::log(d);
-                    m_cache.lmr[0][d][m] = static_cast<int>(p.lmr_noisy_base / 100.0 + lm / (p.lmr_noisy_div / 100.0));
-                    m_cache.lmr[1][d][m] = static_cast<int>(p.lmr_quiet_base / 100.0 + lm / (p.lmr_quiet_div / 100.0));
+                    const double lm     = std::log(m) * std::log(d);
+                    cache->lmr[0][d][m] = static_cast<int>(p.lmr_noisy_base / 100.0 + lm / (p.lmr_noisy_div / 100.0));
+                    cache->lmr[1][d][m] = static_cast<int>(p.lmr_quiet_base / 100.0 + lm / (p.lmr_quiet_div / 100.0));
                 }
             }
+            return cache;
         }
 
         [[nodiscard]] int
@@ -868,8 +871,12 @@ namespace chepp {
         TimeManager m_tm{};
         TT*         m_tt{};
         Position    m_root{};
-        // one per thread, kept between searches
-        std::vector<std::unique_ptr<Histories>> m_histories{};
+        // kept between searches: per thread histories and networks, the tables of the parameters
+        std::vector<std::unique_ptr<Histories>>     m_histories{};
+        std::vector<std::shared_ptr<nnue::Network>> m_networks{};
+        uint64_t                                    m_network_version{0};
+        std::unique_ptr<SearchThread::Cache>        m_cache{};
+        SearchThread::Parameters                    m_cache_params{};
 
         void
         clear_histories() {
@@ -896,9 +903,22 @@ namespace chepp {
                 m_histories.emplace_back(std::make_unique<Histories>());
             }
             for (const auto& h : m_histories) h->clear_move_ordering();
+
+            if (m_network_version != network.version()) {
+                m_networks.clear();
+                m_network_version = network.version();
+            }
+            while (m_networks.size() < m_nb_threads) {
+                m_networks.emplace_back(network.get());
+            }
+            if (m_cache == nullptr || !(m_cache_params == params)) {
+                m_cache        = SearchThread::make_cache(params);
+                m_cache_params = params;
+            }
+
             for (size_t i = 0; i < m_nb_threads; i++) {
-                threads.emplace_back(
-                    std::make_unique<SearchThread>(params, i, &m_tm, tt, *m_histories[i], pos, network.get()));
+                threads.emplace_back(std::make_unique<SearchThread>(
+                    params, i, &m_tm, tt, *m_histories[i], *m_cache, pos, m_networks[i]));
             }
         }
 
