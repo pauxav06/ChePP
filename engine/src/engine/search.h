@@ -75,6 +75,13 @@ namespace chepp {
             int lmr_deeper_base{70};
             int lmr_deeper_mult{12};
 
+            int hist_bonus_mult{300};
+            int hist_bonus_base{250};
+            int hist_bonus_max{2500};
+            int hist_malus_mult{350};
+            int hist_malus_base{200};
+            int hist_malus_max{2000};
+
             MoveSelector::Params scoring_parameters{};
 
             int multipv{1};
@@ -125,6 +132,12 @@ namespace chepp {
             f("LmrHistoryDiv", p.lmr_history_div, 1000, 16000);
             f("LmrDeeperBase", p.lmr_deeper_base, 0, 200);
             f("LmrDeeperMult", p.lmr_deeper_mult, 0, 50);
+            f("HistBonusMult", p.hist_bonus_mult, 50, 1000);
+            f("HistBonusBase", p.hist_bonus_base, 0, 1000);
+            f("HistBonusMax", p.hist_bonus_max, 500, 8000);
+            f("HistMalusMult", p.hist_malus_mult, 50, 1000);
+            f("HistMalusBase", p.hist_malus_base, 0, 1000);
+            f("HistMalusMax", p.hist_malus_max, 500, 8000);
         }
 
         struct Cache {
@@ -763,19 +776,30 @@ namespace chepp {
 
         {
 
-            for (const auto [m, raise, cutoff, s] : explored_quiets) {
-                int bonus = cutoff ? depth * depth : raise ? depth : -depth;
-                ss().history->at(ss().position(), m) << bonus;
-                if (ss().continuation_history != nullptr) ss().continuation_history->at(ss().position(), m) << bonus;
-                if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
-                    ss().prev->continuation_history->at(ss().position(), m) << bonus;
-            }
+            // a move that raised alpha gets a bonus, the moves of its kind tried before it a malus
+            if (local_best_move != Move::none() && best_score > alpha_org) {
+                const int bonus = std::clamp(sp.hist_bonus_mult * depth - sp.hist_bonus_base, 0, sp.hist_bonus_max);
+                const int malus = std::clamp(sp.hist_malus_mult * depth - sp.hist_malus_base, 0, sp.hist_malus_max);
+                const Position& p = pos();
 
-            auto explored_captures =
-                explored_tacticals | std::views::filter([this](auto e) { return ss().position->is_capture(e.move); });
-            for (const auto [m, raise, cutoff, s] : explored_captures) {
-                int bonus = cutoff ? depth * depth : raise ? depth : -depth;
-                ss().capture_history->at(ss().position(), m) << bonus;
+                const auto update_quiet = [this, &p](const Move m, const int value) {
+                    ss().history->at(p, m) << value;
+                    if (ss().continuation_history != nullptr) ss().continuation_history->at(p, m) << value;
+                    if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
+                        ss().prev->continuation_history->at(p, m) << value;
+                };
+
+                if (p.is_quiet(local_best_move)) {
+                    update_quiet(local_best_move, bonus);
+                    for (const auto& e : explored_quiets) {
+                        if (e.move != local_best_move) update_quiet(e.move, -malus);
+                    }
+                } else if (p.is_capture(local_best_move)) {
+                    ss().capture_history->at(p, local_best_move) << bonus;
+                }
+                for (const auto& e : explored_tacticals) {
+                    if (e.move != local_best_move && p.is_capture(e.move)) ss().capture_history->at(p, e.move) << -malus;
+                }
             }
         }
 
