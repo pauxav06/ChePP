@@ -327,6 +327,8 @@ namespace chepp {
         negamax(int depth, int alpha, int beta, bool cutnode);
         int
         qsearch(int alpha, int beta);
+        void
+        update_histories(Move best, int depth, const MoveList& quiets, const MoveList& tacticals);
     };
 
     // Runs searches: owns the search threads, the clock and what each thread keeps between

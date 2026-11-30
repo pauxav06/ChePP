@@ -336,15 +336,8 @@ namespace chepp {
 
         MoveSelector selector{MoveSelector::Stage::Search, ss(), m_search_stack.histories(), m_parameters.scoring_parameters, false, tt_move};
 
-        struct ExploredMove {
-            Move move;
-            bool alpha_raise;
-            bool beta_cutoff;
-            int  score;
-        };
-
-        ArrayList<ExploredMove, MoveList::capacity()> explored_quiets;
-        ArrayList<ExploredMove, MoveList::capacity()> explored_tacticals;
+        MoveList explored_quiets;    // searched, for the history malus
+        MoveList explored_tacticals;
 
         while (const auto pick = selector.next()) {
             const auto [m, s] = *pick;
@@ -429,7 +422,7 @@ namespace chepp {
             m_tt.prefetch(ss().position->hash());
             move_count++;
 
-            explored.push_back({m, false, false, 0});
+            explored.push_back(m);
 
             // the first move of a PV node goes straight to the full-window search
             bool do_full_search = !is_pv || move_count > 1;
@@ -476,16 +469,13 @@ namespace chepp {
             }
 
             if (score > best_score) {
-                explored.back().score = score;
                 best_score            = score;
                 local_best_move       = m;
                 if (score > alpha) {
-                    explored.back().alpha_raise = true;
                     alpha                       = score;
                     if (is_pv) update_pv(m);
 
                     if (alpha >= beta) {
-                        explored.back().beta_cutoff = true;
                         if (is_quiet) {
                             if (ss().killer1 != m) {
                                 ss().killer2 = ss().killer1;
@@ -502,33 +492,8 @@ namespace chepp {
             best_score = ss().excluded != Move::none() ? alpha : in_check ? mated_in(ply()) : 0;
         }
 
-        {
-
-            // a move that raised alpha gets a bonus, the moves of its kind tried before it a malus
-            if (local_best_move != Move::none() && best_score > alpha_org) {
-                const int bonus = std::clamp(sp.hist_bonus_mult * depth - sp.hist_bonus_base, 0, sp.hist_bonus_max);
-                const int malus = std::clamp(sp.hist_malus_mult * depth - sp.hist_malus_base, 0, sp.hist_malus_max);
-                const Position& p = pos();
-
-                const auto update_quiet = [this, &p](const Move m, const int value) {
-                    m_search_stack.histories().quiet.at(p, m).update(value);
-                    if (ss().continuation_history != nullptr) ss().continuation_history->at(p, m).update(value);
-                    if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
-                        ss().prev->continuation_history->at(p, m).update(value);
-                };
-
-                if (p.is_quiet(local_best_move)) {
-                    update_quiet(local_best_move, bonus);
-                    for (const auto& e : explored_quiets) {
-                        if (e.move != local_best_move) update_quiet(e.move, -malus);
-                    }
-                } else if (p.is_capture(local_best_move)) {
-                    m_search_stack.histories().capture.at(p, local_best_move).update(bonus);
-                }
-                for (const auto& e : explored_tacticals) {
-                    if (e.move != local_best_move && p.is_capture(e.move)) m_search_stack.histories().capture.at(p, e.move).update(-malus);
-                }
-            }
+        if (local_best_move != Move::none() && best_score > alpha_org) {
+            update_histories(local_best_move, depth, explored_quiets, explored_tacticals);
         }
 
         TT::Bound bound = (best_score >= beta)                  ? TT::LOWER
@@ -554,6 +519,35 @@ namespace chepp {
         }
 
         return best_score;
+    }
+
+    // The move that raised alpha gets a bonus, the moves of its kind tried before it a malus.
+    void
+    SearchThread::update_histories(const Move best, const int depth, const MoveList& quiets, const MoveList& tacticals) {
+        const Parameters& sp    = m_parameters;
+        const int         bonus = std::clamp(sp.hist_bonus_mult * depth - sp.hist_bonus_base, 0, sp.hist_bonus_max);
+        const int         malus = std::clamp(sp.hist_malus_mult * depth - sp.hist_malus_base, 0, sp.hist_malus_max);
+        const Position&   p     = ss().position();
+        Histories&        h     = m_search_stack.histories();
+
+        const auto update_quiet = [&](const Move m, const int value) {
+            h.quiet.at(p, m).update(value);
+            if (ss().continuation_history != nullptr) ss().continuation_history->at(p, m).update(value);
+            if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
+                ss().prev->continuation_history->at(p, m).update(value);
+        };
+
+        if (p.is_quiet(best)) {
+            update_quiet(best, bonus);
+            for (const Move m : quiets) {
+                if (m != best) update_quiet(m, -malus);
+            }
+        } else if (p.is_capture(best)) {
+            h.capture.at(p, best).update(bonus);
+        }
+        for (const Move m : tacticals) {
+            if (m != best && p.is_capture(m)) h.capture.at(p, m).update(-malus);
+        }
     }
 
     int
