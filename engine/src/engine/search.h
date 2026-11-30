@@ -248,7 +248,7 @@ namespace chepp {
         int32_t
         evaluate() {
 
-            auto eval = ss().network->forward(ss().position->side_to_move());
+            auto eval = m_search_stack.network().forward(ss().position->side_to_move());
             // below the tablebase and mate score bands
             eval = std::clamp(eval, LOSS_TB + MAX_PLY + 1, WIN_TB - MAX_PLY - 1);
             eval -= eval * ss().position->halfmove_clock() / 101;

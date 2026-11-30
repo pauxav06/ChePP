@@ -31,10 +31,11 @@ namespace chepp {
         // tactical_only keeps captures and promotions
         MoveSelector(const Stage              stage,
                      const SearchStack::Node& ss,
+                     Histories&               histories,
                      const Params&            params,
                      const bool               tactical_only,
                      const Move               tt_move)
-            : m_stage(stage), m_ss(ss), m_params(params), m_tt_move(tt_move), m_tactical_only(tactical_only) {
+            : m_stage(stage), m_ss(ss), m_histories(histories), m_params(params), m_tt_move(tt_move), m_tactical_only(tactical_only) {
             const Position& pos = m_ss.position();
             m_tt_pending        = tt_move.is_ok() && is_pseudo_legal(pos, tt_move) &&
                            (!tactical_only || pos.is_tactical(tt_move)) && is_legal(pos, tt_move);
@@ -95,7 +96,7 @@ namespace chepp {
                 const PieceType attacker = type_of(pos.piece_at(m.from_sq()));
                 const PieceType victim   = type_of(pos.captured_by_move(m));
                 score += mvv_lva(attacker, victim) + HistoryEntry::LIMIT +
-                         m_params.good_capture * as_int(see(pos, m) > -107) + m_ss.capture_history->at(pos, m).value();
+                         m_params.good_capture * as_int(see(pos, m) > -107) + m_histories.capture.at(pos, m).value();
             }
             if (m.type_of() == PROMOTION) {
                 // queen promotions rank with good captures, under-promotions last
@@ -106,7 +107,7 @@ namespace chepp {
 
         [[nodiscard]] int
         quiet_score(const Position& pos, const Move m) const {
-            int score = m_ss.history->at(pos, m).value();
+            int score = m_histories.quiet.at(pos, m).value();
             if (m_ss.continuation_history != nullptr) score += m_ss.continuation_history->at(pos, m).value();
             if (m_ss.prev != nullptr && m_ss.prev->continuation_history != nullptr)
                 score += m_ss.prev->continuation_history->at(pos, m).value();
@@ -120,6 +121,7 @@ namespace chepp {
 
         Stage                    m_stage;
         const SearchStack::Node& m_ss;
+        Histories&               m_histories;
         const Params&            m_params;
         Move                     m_tt_move;
         bool                     m_tactical_only;

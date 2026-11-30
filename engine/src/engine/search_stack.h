@@ -21,7 +21,6 @@ namespace chepp {
             int   ply{};
 
             Positions::Handle    position{};
-            nnue::Network* network{};
 
             bool is_repetition{false};
             int  static_eval{0}; // corrected, 0 when in check
@@ -41,8 +40,6 @@ namespace chepp {
             Move               killer1{Move::none()};
             Move               killer2{Move::none()};
             History*           continuation_history{};
-            History*           history{};
-            CaptureHistory*    capture_history{};
         };
 
         explicit SearchStack(const Positions&                      positions,
@@ -69,6 +66,16 @@ namespace chepp {
         operator[](const int i) const {
             assert(i >= 0 && i <= ply());
             return m_nodes[i];
+        }
+
+        [[nodiscard]] nnue::Network&
+        network() {
+            return *m_network;
+        }
+
+        [[nodiscard]] Histories&
+        histories() {
+            return m_histories;
         }
 
         // the node one ply deeper, still holding what its last search left there
@@ -111,16 +118,11 @@ namespace chepp {
             Node& node = m_nodes[ply()];
             node.prev  = ply() == 0 ? nullptr : &m_nodes[ply() - 1];
             node.ply   = ply();
-
-            node.network       = m_network.get();
             node.position      = m_positions.handle_to_last();
             node.is_repetition = m_positions.is_repetition();
 
             node.single_extensions = node.prev != nullptr ? m_nodes[ply() - 1].single_extensions : 0;
             node.double_extensions = node.prev != nullptr ? m_nodes[ply() - 1].double_extensions : 0;
-
-            node.history              = &m_histories.quiet;
-            node.capture_history      = &m_histories.capture;
             node.continuation_history = node.prev == nullptr ? nullptr
                                         : node.position->move() == Move::null()
                                             ? nullptr
@@ -133,9 +135,6 @@ namespace chepp {
             node.prev               = nullptr;
             node.ply                = 0;
             node.position           = Positions::Handle{nullptr, 0};
-            node.network            = nullptr;
-            node.history            = nullptr;
-            node.capture_history    = nullptr;
             node.is_repetition      = false;
             node.double_extensions  = 0;
             node.single_extensions  = 0;

@@ -292,7 +292,7 @@ namespace chepp {
             int rbeta = std::min(beta + sp.probcut_margin, MATE - MAX_PLY - 1);
             if (depth >= sp.probcut_depth && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit.has_value() || eval >= rbeta || tt_hit->depth < depth - 3)) {
                 MoveSelector move_selector{
-                    MoveSelector::Stage::ProbCut, ss(), m_parameters.scoring_parameters, true, tt_move};
+                    MoveSelector::Stage::ProbCut, ss(), m_search_stack.histories(), m_parameters.scoring_parameters, true, tt_move};
 
                 int score = 0;
 
@@ -334,7 +334,7 @@ namespace chepp {
 
         bool skip_quiets = false;
 
-        MoveSelector selector{MoveSelector::Stage::Search, ss(), m_parameters.scoring_parameters, false, tt_move};
+        MoveSelector selector{MoveSelector::Stage::Search, ss(), m_search_stack.histories(), m_parameters.scoring_parameters, false, tt_move};
 
         struct ExploredMove {
             Move move;
@@ -511,7 +511,7 @@ namespace chepp {
                 const Position& p = pos();
 
                 const auto update_quiet = [this, &p](const Move m, const int value) {
-                    ss().history->at(p, m).update(value);
+                    m_search_stack.histories().quiet.at(p, m).update(value);
                     if (ss().continuation_history != nullptr) ss().continuation_history->at(p, m).update(value);
                     if (ss().prev != nullptr && ss().prev->continuation_history != nullptr)
                         ss().prev->continuation_history->at(p, m).update(value);
@@ -523,10 +523,10 @@ namespace chepp {
                         if (e.move != local_best_move) update_quiet(e.move, -malus);
                     }
                 } else if (p.is_capture(local_best_move)) {
-                    ss().capture_history->at(p, local_best_move).update(bonus);
+                    m_search_stack.histories().capture.at(p, local_best_move).update(bonus);
                 }
                 for (const auto& e : explored_tacticals) {
-                    if (e.move != local_best_move && p.is_capture(e.move)) ss().capture_history->at(p, e.move).update(-malus);
+                    if (e.move != local_best_move && p.is_capture(e.move)) m_search_stack.histories().capture.at(p, e.move).update(-malus);
                 }
             }
         }
@@ -593,7 +593,7 @@ namespace chepp {
         ss().static_eval = in_check ? 0 : stand_pat;
         if (in_check) ss().raw_eval = 0;
 
-        MoveSelector selector{MoveSelector::Stage::QSearch, ss(), m_parameters.scoring_parameters, !in_check, tt_move};
+        MoveSelector selector{MoveSelector::Stage::QSearch, ss(), m_search_stack.histories(), m_parameters.scoring_parameters, !in_check, tt_move};
 
         Move best_move  = Move::none();
         int  move_count = 0;
