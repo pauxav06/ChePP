@@ -29,6 +29,7 @@ add_library(ChePP_nnue STATIC
         accumulator.cpp
         relu.cpp
         affine.cpp
+        pairwise.cpp
         nnue.cpp
 )
 target_link_libraries(ChePP_nnue PRIVATE compat options warnings optimization noexcept hwy)

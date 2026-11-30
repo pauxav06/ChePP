@@ -4,6 +4,7 @@
 #include "accumulator.h"
 #include "affine.h"
 #include "feature_transformer.h"
+#include "pairwise.h"
 #include "relu.h"
 
 namespace chepp::nnue {
@@ -25,16 +26,26 @@ namespace arch {
     using Aff1  = Affine<U8, 16, I32, 32, I8, I32>;
     using Relu2 = ClippedRelu<I32, 32, U8, 64>;
     using Aff2  = Affine<U8, 32, I32, 1, I8, I32>;
+
+    // SFNNv9-style network (see bullet-models): pairwise multiplied feature transformer, a 15 + 1 skip
+    // first layer and a squared plus a plain clipped ReLU in front of the second.
+    namespace v9 {
+        inline constexpr Usize l1 = 1024;
+
+        using Pairwise = PairwiseMul<I16, l1, U8, 255, 9>;
+    } // namespace v9
 } // namespace arch
 
 void register_accumulator_kernels(KernelRegistry& registry) noexcept;
 void register_relu_kernels(KernelRegistry& registry) noexcept;
 void register_affine_kernels(KernelRegistry& registry) noexcept;
+void register_pairwise_kernels(KernelRegistry& registry) noexcept;
 
 inline void register_all_kernels(KernelRegistry& registry) noexcept {
     register_accumulator_kernels(registry);
     register_relu_kernels(registry);
     register_affine_kernels(registry);
+    register_pairwise_kernels(registry);
 }
 
 } // namespace chepp::nnue
