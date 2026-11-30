@@ -422,6 +422,9 @@ namespace chepp {
             int new_depth = depth + extension;
 
             const uint64_t nodes_before = m_statistics.nodes;
+            if (is_root && m_thread_id == 0 && m_tm.elapsed_ms() > 3000) {
+                fmt::println(stdout, "info depth {} currmove {} currmovenumber {}", depth, uci::text(m), move_count + 1);
+            }
             do_move(m);
             m_tt.prefetch(ss().position->hash());
             move_count++;
@@ -768,8 +771,13 @@ namespace chepp {
         // UCI requires a bestmove even when the search found none (stopped early, mate, stalemate)
         if (bestmove == Move::none()) {
             const auto legal = legal_moves(m_root);
-            bestmove         = legal.empty() ? Move::none() : legal.front();
-            ponder           = Move::none();
+            const auto tt    = m_tt.probe(m_root.hash());
+            if (tt.has_value() && ranges::find(legal, tt->move) != legal.end()) {
+                bestmove = tt->move;
+            } else {
+                bestmove = legal.empty() ? Move::none() : legal.front();
+            }
+            ponder = Move::none();
         }
         if (bestmove == Move::none()) {
             fmt::println(stdout, "bestmove 0000");
