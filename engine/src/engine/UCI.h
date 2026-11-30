@@ -365,6 +365,7 @@ namespace chepp {
                 "Threads", m_params.threads, 1, 1, std::thread::hardware_concurrency());
             m_param_handler.add<EngineParamSpin>("MultiPV", m_params.tunables.multipv, 1, 1, MAX_MOVES);
             m_param_handler.add<EngineParamCheck>("Ponder", m_params.ponder, false);
+            m_param_handler.add<EngineParamSpin>("Move Overhead", m_params.tm.safety_margin, 50, 0, 5000);
             m_param_handler.add<EngineParamString>("SyzygyPath", m_params.tb_path, "", [this] {
                 const bool init_ok = init_tb(m_params.tb_path);
                 if (init_ok) {
