@@ -68,8 +68,7 @@ namespace chepp {
             return m_nodes[i];
         }
 
-        // The network, its accumulators brought up to the current ply. Moves only record that an
-        // update is due; it is applied here, so nodes that never evaluate never pay for it.
+        // Applies the pending accumulator updates (lazy).
         [[nodiscard]] nnue::Network&
         network() {
             for (int p = m_synced + 1; p <= ply(); ++p) {

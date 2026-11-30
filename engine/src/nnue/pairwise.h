@@ -8,8 +8,7 @@
 
 namespace chepp::nnue::layers {
 
-// Feature transformer activation: the input is split in two halves, each clipped to [0, Clip], and
-// out[i] = (clip(in[i]) * clip(in[i + IS/2])) >> Shift for i < IS/2.
+// out[i] = (clip(in[i]) * clip(in[i + IS/2])) >> Shift
 template <typename InT, Usize IS, typename OutT, int Clip, int Shift>
     requires(std::is_same_v<InT, I16> && std::is_same_v<OutT, U8> && IS % 2 == 0 && Shift <= 16 &&
              (Clip << (16 - Shift)) <= 32767 && ((Clip * Clip) >> Shift) <= 255)

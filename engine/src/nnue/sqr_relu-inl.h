@@ -40,9 +40,7 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
 
 #if HWY_TARGET != HWY_SCALAR
 
-// Four i32 vectors per output vector: saturate to i16, square through the high half of the 16-bit
-// product, shift the rest of the way, then saturate to i8. Saturating to i16 first is exact because
-// any |x| >= 32767 squares far past the clip.
+// i32 -> i16 saturate, mulhi square, shift, i8 saturate (exact: |x| >= 32767 clips anyway).
 template <IsSqrClippedRelu Op, SqrClippedReluSimdConfig cfg>
     requires(cfg.unroll >= 1 && cfg.unroll <= 4)
 struct KernelDef<Op, cfg> final : Kernel<Op> {

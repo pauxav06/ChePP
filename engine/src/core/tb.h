@@ -19,8 +19,7 @@ namespace chepp {
     // win / loss within the 50-move rule; cursed win and blessed loss are draws under it
     enum class TbWdl { Loss, BlessedLoss, Draw, CursedWin, Win };
 
-    // nullopt if the position is not covered: too many pieces, castling rights, or a non-zero
-    // halfmove clock (Syzygy WDL tables assume the clock was just reset).
+    // nullopt when not covered (too many pieces, castling rights, halfmove clock != 0)
     [[nodiscard]] std::optional<TbWdl> probe_wdl(const Position& pos);
 
     struct TbRootMove {
@@ -29,8 +28,7 @@ namespace chepp {
         unsigned dtz;
     };
 
-    // The move that keeps the best result and converts it fastest under the 50-move rule (DTZ
-    // tables), or nullopt if the position is not covered.
+    // DTZ-best move, nullopt when not covered
     [[nodiscard]] std::optional<TbRootMove> probe_root(const Position& pos);
 } // namespace chepp
 

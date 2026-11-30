@@ -338,9 +338,7 @@ namespace chepp {
         probcut(int depth, int beta, int eval, bool cutnode, const std::optional<TT::Entry>& tt_hit, Move tt_move);
     };
 
-    // Runs searches: owns the search threads, the clock and what each thread keeps between
-    // searches. The transposition table and the network handle must outlive it. One search runs
-    // at a time; start() returns at once, run() blocks.
+    // Owns the search threads and their state; TT and network handle must outlive it.
     class Searcher {
       public:
         struct Limits {
@@ -355,8 +353,7 @@ namespace chepp {
         Searcher(const Searcher&)            = delete;
         Searcher& operator=(const Searcher&) = delete;
 
-        // Searches in the background, printing info lines and then the bestmove. Waits for a
-        // previous search to finish first.
+        // Background search; waits for the previous one first.
         void start(const Positions& pos, const SearchThread::Parameters& params, size_t threads, const Limits& limits);
 
         // Searches on the calling thread, prints the bestmove and returns the nodes searched.
@@ -382,8 +379,7 @@ namespace chepp {
         void prepare(const Positions& pos, const SearchThread::Parameters& params, size_t threads, const Limits& limits);
         uint64_t search_and_report();
 
-        // Each finished thread votes for its move, weighted by its depth and by how much its score
-        // beats the worst one; a mate found by any thread wins.
+        // Depth and score weighted vote; a found mate wins.
         [[nodiscard]] const SearchThread* best_thread() const;
 
         TT&                        m_tt;

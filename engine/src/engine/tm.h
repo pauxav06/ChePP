@@ -10,8 +10,7 @@
 
 namespace chepp {
 
-// Decides when a search must stop. should_stop() is read by every search thread; update_time() is
-// called by the main search thread, stop() by the UCI thread.
+// should_stop() is read by all search threads; update_time() by the main one, stop() by UCI.
 class TimeManager {
   public:
     struct UCIConstraints {

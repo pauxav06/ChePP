@@ -97,8 +97,7 @@ class Network {
     SimdBuffer<U8>     m_relu;
     SimdBuffer<I32>    m_aff;
 
-    // Refresh cache: per perspective and king square, an accumulator and the board it was built
-    // from. A refresh only applies the difference to the current board.
+    // Refresh cache per perspective and king square.
     SimdBuffer<I16>                                                       m_cache_accum; // [side][ksq][accum]
     SimdBuffer<I32>                                                       m_cache_psqt;  // [side][ksq][psqt]
     std::array<std::array<FeatureTransformer::PieceBoards, N_SQUARES>, N_COLORS> m_cache_boards{};

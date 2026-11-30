@@ -12,8 +12,7 @@
 
 
 namespace chepp {
-    // Clusters of five 12-byte entries, one cache line each. An entry is identified by the low 32
-    // bits of the hash; the cluster index comes from the high bits of hash * cluster count.
+    // Cache-line clusters of five entries keyed by the low 32 bits of the hash.
     struct TT {
         enum class Bound : uint8_t {
             EXACT,

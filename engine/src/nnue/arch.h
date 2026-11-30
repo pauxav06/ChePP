@@ -19,9 +19,7 @@ namespace arch {
 
     inline constexpr Usize buckets = 8;
 
-    // SFNNv9-style network (trained with bullet-models): a pairwise multiplied feature transformer,
-    // a 15 + 1 skip first layer, and a squared and a plain clipped ReLU of the 15 in front of the second
-    // layer, whose 32 inputs are [squared 16][clipped 16] with the two skip slots weighted 0.
+    // SFNNv9-style; Aff1 inputs are [squared 16][clipped 16], skip slots weighted 0.
     inline constexpr Usize l1 = 1024;
 
     using Accum    = Accumulator<FT::FeatureT, FT::n_features_v, I16, l1>;

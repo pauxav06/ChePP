@@ -299,10 +299,7 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
 
 #if !HWY_HAVE_SCALABLE
 
-// Input read as 4-byte chunks; for each vector of chunks the non-zero ones are found as a bitmask and
-// walked lowest bit first, each broadcast against that chunk's weights for every output. Weights are
-// chunk major so a chunk's weights for all outputs are contiguous. Needs the lane count at compile
-// time (bitmask of one vector), hence not on scalable targets.
+// Walks the bitmask of non-zero 4-byte input chunks; weights are chunk major.
 template <IsU8I8Affine Op, AffineSimdSparse cfg>
     requires(is_power_of_two(cfg.unroll) && cfg.unroll <= 8)
 struct KernelDef<Op, cfg> final : Kernel<Op> {

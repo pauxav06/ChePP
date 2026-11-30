@@ -6,8 +6,7 @@
 #include <cassert>
 
 namespace chepp {
-    // A history score bounded by +-LIMIT: an update moves it by the bonus, less the closer it
-    // already is to the bound in that direction.
+    // History score bounded by +-LIMIT with gravity.
     class HistoryEntry {
       public:
         static constexpr int LIMIT = 16000;
@@ -55,8 +54,7 @@ namespace chepp {
         std::array<std::array<std::array<HistoryEntry, N_PIECES>, N_SQUARES>, N_PIECES> m_hist;
     };
 
-    // Learns the average error of the static eval for a pawn structure and for each side's
-    // non-pawn pieces, indexed by side to move. Entries are in 1/GRAIN centipawns.
+    // Static eval error by pawn structure and non-pawn pieces, in 1/GRAIN centipawns.
     class CorrectionHistory {
       public:
         static constexpr int SIZE  = 16384;
@@ -127,8 +125,7 @@ namespace chepp {
         std::array<std::array<std::array<int16_t, SIZE>, N_COLORS>, N_COLORS> m_non_pawn{};
     };
 
-    // What a search thread learns. Correction history is kept from one search to the next, the
-    // move ordering histories start empty for each search.
+    // Per thread; correction history persists across searches, move ordering histories do not.
     struct Histories {
         History             quiet{};
         CaptureHistory      capture{};

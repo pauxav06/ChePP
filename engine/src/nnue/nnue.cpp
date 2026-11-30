@@ -161,10 +161,7 @@ std::string describe(const Layers& layers, const Kernels& kernels) noexcept {
     return res;
 }
 
-// m_relu holds in turn: the pairwise output of both perspectives [side][~side]; the squared and the
-// clipped ReLU of the first layer as [squared 16][clipped 16], the clipped one computed at the
-// aligned scratch offset (kernels store aligned) and copied after the squared one; the clipped ReLU
-// of the second layer.
+// m_relu: pairwise [side][~side], then [squared 16][clipped 16] (clipped via aligned scratch), then relu2.
 Network::Sizes Network::compute_sizes(const Kernels& k) noexcept {
     const Usize accum = Accum::output_size + k.accum->padding();
     const Usize psqt  = Psqt::output_size + k.psqt->padding();

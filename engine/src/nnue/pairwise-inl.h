@@ -40,9 +40,7 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
 
 #if HWY_TARGET != HWY_SCALAR
 
-// a is clipped to [0, clip] and shifted left by 16 - shift, b only clipped above; the high half of the
-// 16-bit product is then (a * b) >> shift, negative when b < 0, and the saturating demotion to u8
-// turns those into the 0 of the lower clip.
+// mulhi(a << (16 - shift), b); b's lower clip comes from the saturating demotion.
 template <IsPairwiseMul Op, PairwiseSimdConfig cfg>
     requires(cfg.unroll >= 1 && cfg.unroll <= 8 && Op::output_size % (64 * cfg.unroll) == 0)
 struct KernelDef<Op, cfg> final : Kernel<Op> {

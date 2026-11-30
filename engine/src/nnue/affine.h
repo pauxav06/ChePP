@@ -79,8 +79,7 @@ struct AffineSimdRowMaj {
     constexpr bool operator==(const AffineSimdRowMaj&) const noexcept = default;
 };
 
-// Only the non-zero 4-byte input chunks are multiplied; meant for the mostly zero outputs of
-// clipped activations.
+// Multiplies only the non-zero 4-byte input chunks.
 struct AffineSimdSparse {
     Usize           unroll{};
     AffineOperation operation{};

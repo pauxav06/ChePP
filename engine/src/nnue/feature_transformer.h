@@ -46,8 +46,7 @@ namespace chepp::nnue {
             return res;
         }
 
-        // Features to add and remove to go from `cached` to `pos`, both seen from `side` with the
-        // king of `side` on the same square.
+        // (added, removed) from `cached` to `current`, same king square.
         static std::pair<RetT, RetT>
         get_cache_diff(const PieceBoards& cached, const PieceBoards& current, const Square ksq, const Color side) {
             std::pair<RetT, RetT> res{};

@@ -121,8 +121,7 @@ namespace chepp {
         return p.stability_pct[static_cast<size_t>(stability)] / 100.0 * node_scale * drop_scale * easy_scale;
     }
 
-    // Whether every root move other than the best one is worse by the easy margin, from a search at
-    // half the depth with the best move left out.
+    // All other root moves worse by the easy margin at half depth.
     bool
     SearchThread::is_easy_move(const int depth, const int score) {
         if (std::abs(score) >= MATE_IN_MAX_PLY) return false;
@@ -206,8 +205,7 @@ namespace chepp {
         const int         alpha_org = alpha;
         const bool        is_pv     = beta - alpha > 1;
         const bool        is_root   = ply() == 0;
-        // a root search that leaves out some moves (MultiPV lines, the easy move check) does not
-        // describe the position: no TT cutoff or store, no correction update
+        // excluded root moves (MultiPV, easy move): result does not describe the position
         const bool        partial_root = is_root && !m_root_excluded.empty();
         const bool        in_check  = ss().position->in_check(ss().position->side_to_move());
         Positions::Handle pos       = ss().position;
@@ -775,8 +773,7 @@ namespace chepp {
             }
         }
 
-        // a timed search with a single legal move has nothing to decide; when pondering, the move
-        // is still only sent after ponderhit or stop
+        // single legal move: answer without searching (after ponderhit when pondering)
         if (m_tm.has_time_limit()) {
             if (const auto legal = legal_moves(m_root); legal.size() == 1) {
                 while (m_tm.holding()) {

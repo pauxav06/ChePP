@@ -6,8 +6,7 @@
 
 namespace chepp {
 
-// Moves that follow piece movement rules and resolve checks, but may still expose the king
-// (pinned pieces, king steps into an attacked square). Filter with Position::is_legal.
+// Moves that resolve checks but may still expose the king; filter with is_legal.
 [[nodiscard]] MoveList pseudo_legal_moves(const Position& pos) noexcept;
 
 [[nodiscard]] MoveList legal_moves(const Position& pos) noexcept;

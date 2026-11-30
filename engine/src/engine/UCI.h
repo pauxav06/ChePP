@@ -341,8 +341,7 @@ namespace chepp {
         void
         print_nnue() const;
 
-        // Searches fixed positions to a fixed depth on one thread; the node total is a signature of
-        // the search that only changes when the search does.
+        // Fixed positions and depth on one thread; the node total is the search signature.
         void
         bench(const int depth);
 

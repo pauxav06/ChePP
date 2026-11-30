@@ -8,8 +8,7 @@
 #include <optional>
 
 namespace chepp {
-    // Hands out the moves of a node best score first. The TT move is checked against the position
-    // and returned before the other moves are generated.
+    // Best score first; the TT move is returned before the others are generated.
     class MoveSelector {
       public:
         enum class Stage { Search, QSearch, ProbCut };
