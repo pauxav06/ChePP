@@ -35,6 +35,7 @@ set(NNUE_LAYER_TESTS
         relu_test.cpp
         affine_test.cpp
         pairwise_test.cpp
+        sqr_relu_test.cpp
 )
 
 foreach (TESTFILE IN LISTS NNUE_LAYER_TESTS)

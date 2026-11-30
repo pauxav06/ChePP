@@ -6,6 +6,7 @@
 #include "feature_transformer.h"
 #include "pairwise.h"
 #include "relu.h"
+#include "sqr_relu.h"
 
 namespace chepp::nnue {
 
@@ -33,6 +34,7 @@ namespace arch {
         inline constexpr Usize l1 = 1024;
 
         using Pairwise = PairwiseMul<I16, l1, U8, 255, 9>;
+        using SqrRelu0 = SqrClippedRelu<I32, 16, U8, 19>;
     } // namespace v9
 } // namespace arch
 
@@ -40,12 +42,14 @@ void register_accumulator_kernels(KernelRegistry& registry) noexcept;
 void register_relu_kernels(KernelRegistry& registry) noexcept;
 void register_affine_kernels(KernelRegistry& registry) noexcept;
 void register_pairwise_kernels(KernelRegistry& registry) noexcept;
+void register_sqr_relu_kernels(KernelRegistry& registry) noexcept;
 
 inline void register_all_kernels(KernelRegistry& registry) noexcept {
     register_accumulator_kernels(registry);
     register_relu_kernels(registry);
     register_affine_kernels(registry);
     register_pairwise_kernels(registry);
+    register_sqr_relu_kernels(registry);
 }
 
 } // namespace chepp::nnue
