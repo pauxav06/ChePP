@@ -97,17 +97,17 @@ namespace chepp {
 
     double
     SearchThread::time_scale(const int depth, const int stability, const int score_drop) const {
-        if (depth < 6 || m_root_best_move == Move::none()) {
+        const TimeManager::Params& p = m_tm.params();
+        if (depth < p.scale_min_depth || m_root_best_move == Move::none()) {
             return 1.0;
         }
-        static constexpr std::array<double, 5> stability_scale{2.0, 1.3, 1.05, 0.9, 0.8};
-
         const double best_nodes = static_cast<double>(m_root_move_nodes[m_root_best_move.raw() & 0xFFF]);
         const double fraction   = best_nodes / static_cast<double>(std::max<uint64_t>(m_statistics.nodes, 1));
-        const double node_scale = (1.5 - fraction) * 1.35;
-        const double drop_scale = std::clamp(1.0 + score_drop / 100.0, 0.9, 1.6);
+        const double node_scale = (p.node_base / 100.0 - fraction) * (p.node_mult / 100.0);
+        const double drop_scale =
+            std::clamp(1.0 + static_cast<double>(score_drop) / p.drop_div, p.drop_min / 100.0, p.drop_max / 100.0);
 
-        return stability_scale[stability] * node_scale * drop_scale;
+        return p.stability_pct[static_cast<size_t>(stability)] / 100.0 * node_scale * drop_scale;
     }
 
     void

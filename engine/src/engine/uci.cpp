@@ -52,6 +52,17 @@ namespace chepp {
             add_spin("TmMovesToGo", m_params.tm.moves_to_go, 5, 60);
             add_spin("TmIncPct", m_params.tm.inc_pct, 0, 100);
             add_spin("TmHardMult", m_params.tm.hard_mult, 1, 10);
+            add_spin("TmHardMaxPct", m_params.tm.hard_max_pct, 10, 80);
+            add_spin("TmScaleMinDepth", m_params.tm.scale_min_depth, 1, 20);
+            for (size_t i = 0; i < m_params.tm.stability_pct.size(); ++i) {
+                m_param_handler.add<EngineParamSpin>(fmt::format("TmStability{}", i), m_params.tm.stability_pct[i],
+                                                     m_params.tm.stability_pct[i], 20, 400);
+            }
+            add_spin("TmNodeBase", m_params.tm.node_base, 100, 300);
+            add_spin("TmNodeMult", m_params.tm.node_mult, 20, 300);
+            add_spin("TmDropDiv", m_params.tm.drop_div, 20, 1000);
+            add_spin("TmDropMin", m_params.tm.drop_min, 20, 100);
+            add_spin("TmDropMax", m_params.tm.drop_max, 100, 400);
         }
     }
 

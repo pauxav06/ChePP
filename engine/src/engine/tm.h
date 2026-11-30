@@ -4,6 +4,7 @@
 #include "core.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 
@@ -33,6 +34,15 @@ class TimeManager {
         int inc_pct{75};              // share of the increment added to the soft limit
         int hard_mult{4};             // hard limit = soft limit * hard_mult, capped by hard_max_pct
         int hard_max_pct{40};         // hard limit never exceeds this share of the remaining time
+
+        // soft limit scaling after each iteration, in hundredths (search.cpp, time_scale)
+        int scale_min_depth{6};                                   // no scaling before this depth
+        std::array<int, 5> stability_pct{200, 130, 105, 90, 80}; // by iterations the best move stayed
+        int node_base{150};                                       // node scale = (base - best move's node share) * mult
+        int node_mult{135};
+        int drop_div{100};                                        // drop scale = 1 + score drop / div, clamped
+        int drop_min{90};
+        int drop_max{160};
     };
 
     TimeManager() = default;
@@ -115,6 +125,11 @@ class TimeManager {
     void
     stop() {
         m_stop.store(true, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] const Params&
+    params() const {
+        return m_params;
     }
 
     [[nodiscard]] bool
