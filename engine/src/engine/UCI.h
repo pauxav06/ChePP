@@ -319,6 +319,7 @@ namespace chepp {
             int                      hash_size{};
             int                      threads{};
             std::string              tb_path{};
+            bool                     ponder{false}; // GUIs send it; pondering itself is driven by go ponder
             TimeManager::Params      tm{};
             SearchThread::Parameters tunables;
         };
@@ -363,6 +364,7 @@ namespace chepp {
             m_param_handler.add<EngineParamSpin>(
                 "Threads", m_params.threads, 1, 1, std::thread::hardware_concurrency());
             m_param_handler.add<EngineParamSpin>("MultiPV", m_params.tunables.multipv, 1, 1, MAX_MOVES);
+            m_param_handler.add<EngineParamCheck>("Ponder", m_params.ponder, false);
             m_param_handler.add<EngineParamString>("SyzygyPath", m_params.tb_path, "", [this] {
                 const bool init_ok = init_tb(m_params.tb_path);
                 if (init_ok) {
@@ -492,6 +494,8 @@ namespace chepp {
 
         void
         go(const std::string& cmd) {
+            // a search that was told to stop may still be printing its bestmove
+            if (m_worker.joinable()) m_worker.join();
             if (m_state != Waiting) return;
 
             TimeManager::UCIConstraints constraints;
@@ -513,6 +517,8 @@ namespace chepp {
                     iss >> constraints.depth;
                 } else if (token == "movetime") {
                     iss >> constraints.move_time;
+                } else if (token == "ponder") {
+                    constraints.ponder = true;
                 }
             }
 
@@ -609,6 +615,8 @@ namespace chepp {
                 print_nnue();
             } else if (line == "stop") {
                 stop();
+            } else if (line == "ponderhit") {
+                m_thread_handler.ponderhit();
             } else if (line == "quit") {
                 stop();
                 m_state = Terminated;

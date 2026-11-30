@@ -19,6 +19,7 @@ class TimeManager {
         std::array<int, N_COLORS> inc{0, 0};
         int                       moves_to_go{-1};
         int                       depth{99};
+        bool                      ponder{false}; // the clock starts at ponderhit
     };
 
     struct Params {
@@ -41,9 +42,28 @@ class TimeManager {
         m_params      = params;
         m_constraints = constraints;
         compute_limits(side);
-        m_start = std::chrono::steady_clock::now();
-        m_last  = m_start;
+        m_last = std::chrono::steady_clock::now();
+        m_start.store(m_last.time_since_epoch().count());
+        m_pondering.store(constraints.ponder);
         m_stop.store(false, std::memory_order_relaxed);
+    }
+
+    // The predicted move was played: the limits apply from now on.
+    void
+    ponderhit() {
+        m_start.store(std::chrono::steady_clock::now().time_since_epoch().count());
+        m_pondering.store(false);
+    }
+
+    // Ends pondering without starting the limits (the GUI sent stop).
+    void
+    end_ponder() {
+        m_pondering.store(false);
+    }
+
+    [[nodiscard]] bool
+    is_pondering() const {
+        return m_pondering.load();
     }
 
     [[nodiscard]] bool
@@ -69,6 +89,7 @@ class TimeManager {
     void
     update_time() {
         m_last = std::chrono::steady_clock::now();
+        if (is_pondering()) return;
         if (m_hard_ms.has_value() && elapsed_ms() >= *m_hard_ms) {
             stop();
         }
@@ -78,13 +99,14 @@ class TimeManager {
     [[nodiscard]] bool
     soft_limit_reached(const double scale) {
         m_last = std::chrono::steady_clock::now();
-        return m_soft_ms.has_value() && static_cast<double>(elapsed_ms()) >= *m_soft_ms * scale;
+        return !is_pondering() && m_soft_ms.has_value() && static_cast<double>(elapsed_ms()) >= *m_soft_ms * scale;
     }
 
-    // Time between configure() and the last update_time().
+    // Time between configure() (or ponderhit()) and the last update_time().
     [[nodiscard]] int64_t
     elapsed_ms() const {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(m_last - m_start).count();
+        const auto start = std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{m_start.load()}};
+        return std::chrono::duration_cast<std::chrono::milliseconds>(m_last - start).count();
     }
 
   private:
@@ -120,7 +142,8 @@ class TimeManager {
     UCIConstraints                        m_constraints{};
     std::optional<int>                    m_soft_ms{};
     std::optional<int>                    m_hard_ms{};
-    std::chrono::steady_clock::time_point m_start{};
+    std::atomic<std::chrono::steady_clock::rep> m_start{};
+    std::atomic<bool>                     m_pondering{false};
     std::chrono::steady_clock::time_point m_last{};
     std::atomic<bool>                     m_stop{false};
 };

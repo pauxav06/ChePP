@@ -989,7 +989,7 @@ namespace chepp {
             m_tt->new_generation();
 
             // a timed search of a tablebase position plays the move the DTZ tables give
-            if (m_tm.has_time_limit()) {
+            if (m_tm.has_time_limit() && !m_tm.is_pondering()) {
                 if (const auto tb = probe_root(m_root); tb.has_value()) {
                     const int score = tb->wdl == TbWdl::Win ? WIN_TB : tb->wdl == TbWdl::Loss ? LOSS_TB : 0;
                     fmt::println(stdout, "info depth 1 score cp {} nodes 0 tbhits 1 pv {}", score, uci::text(tb->move));
@@ -1012,8 +1012,17 @@ namespace chepp {
             for (auto& w : workers) {
                 w.join();
             }
+            // UCI: no bestmove while pondering, even when the search ended by itself
+            while (m_tm.is_pondering()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
 
-            auto bestmove = get_best_move();
+            const SearchThread* best     = best_thread();
+            Move                bestmove = best != nullptr ? best->root_best_move : Move::none();
+            Move                ponder   = Move::none();
+            if (best != nullptr && best->root_pv.size() >= 2 && best->root_pv.front() == bestmove) {
+                ponder = best->root_pv[1];
+            }
             std::pair<uint64_t, uint64_t> res{get_total_nodes(), m_tm.elapsed_ms() * m_nb_threads};
 
             threads.clear();
@@ -1024,9 +1033,12 @@ namespace chepp {
             if (bestmove == Move::none()) {
                 const auto legal = legal_moves(m_root);
                 bestmove         = legal.empty() ? Move::none() : legal.front();
+                ponder           = Move::none();
             }
             if (bestmove == Move::none()) {
                 fmt::println(stdout, "bestmove 0000");
+            } else if (ponder != Move::none()) {
+                fmt::println(stdout, "bestmove {} ponder {}", uci::text(bestmove), uci::text(ponder));
             } else {
                 fmt::println(stdout, "bestmove {}", uci::text(bestmove));
             }
@@ -1037,11 +1049,12 @@ namespace chepp {
 
         // Each finished thread votes for its move, weighted by its depth and by how much its score
         // beats the worst one; a mate found by any thread wins.
-        [[nodiscard]] Move
-        get_best_move() const {
+        [[nodiscard]] const SearchThread*
+        best_thread() const {
+            if (threads.empty()) return nullptr;
             const SearchThread* best = threads.front().get();
             if (m_nb_threads == 1) {
-                return best->root_best_move;
+                return best;
             }
 
             int min_score = INF;
@@ -1065,7 +1078,7 @@ namespace chepp {
                     best = t.get();
                 }
             }
-            return best->root_best_move;
+            return best;
         }
 
         [[nodiscard]] uint64_t
@@ -1077,7 +1090,13 @@ namespace chepp {
 
         void
         stop_all() {
+            m_tm.end_ponder();
             m_tm.stop();
+        }
+
+        void
+        ponderhit() {
+            m_tm.ponderhit();
         }
     };
 } // namespace chepp
