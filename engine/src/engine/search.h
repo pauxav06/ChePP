@@ -249,6 +249,16 @@ namespace chepp {
             }
         }
 
+        // Whether the static eval rose since the last time this side was to move outside of check.
+        [[nodiscard]] bool
+        is_improving() const {
+            if (ss().in_check) return false;
+            const SearchStack::Node* before = ss().prev != nullptr ? ss().prev->prev : nullptr;
+            if (before != nullptr && before->in_check) before = before->prev != nullptr ? before->prev->prev : nullptr;
+            if (before == nullptr) return true;
+            return !before->in_check && ss().static_eval > before->static_eval;
+        }
+
         [[nodiscard]] bool
         is_draw() const {
             return ss().is_repetition || ss().position->halfmove_clock() >= 100 ||
@@ -528,7 +538,8 @@ namespace chepp {
             }
         }
 
-        improving = !in_check && (ply() < 2 || ss().static_eval > ss().prev->prev->static_eval);
+        ss().in_check = in_check;
+        improving     = is_improving();
 
 
         if (!is_pv && !in_check && !is_root && ss().excluded == Move::none()) {
