@@ -156,13 +156,13 @@ namespace chepp {
 
         explicit SearchThread(const Parameters&                           parameters,
                               const int                                   id,
-                              TimeManager*                                tm,
-                              TT*                                         tt,
+                              TimeManager&                                tm,
+                              TT&                                         tt,
                               Histories&                                  histories,
                               const Cache&                                cache,
                               const Positions&                            pos,
                               const std::shared_ptr<nnue::Network>& network)
-            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(&histories.correction),
+            : m_thread_id(id), m_parameters(parameters), m_base_pos(pos), m_tm(tm), m_tt(tt), m_correction(histories.correction),
               m_cache(cache), m_search_stack(pos, network, histories) {
         }
         // control
@@ -170,9 +170,9 @@ namespace chepp {
         Parameters m_parameters;
         Positions m_base_pos;
         // shared states
-        TimeManager* m_tm;
-        TT*          m_tt;
-        CorrectionHistory* m_correction;
+        TimeManager&       m_tm;
+        TT&                m_tt;
+        CorrectionHistory& m_correction;
         const Cache& m_cache;
         // thread local states
         Statistics  m_statistics;
@@ -303,61 +303,66 @@ namespace chepp {
         QSearch(int alpha, int beta);
     };
 
-    struct SearchThreadHandler {
-        std::size_t m_nb_threads;
-        std::vector<std::unique_ptr<SearchThread>> threads{};
-        std::vector<std::jthread>                  workers{};
+    // Runs searches: owns the search threads, the clock and what each thread keeps between
+    // searches. The transposition table and the network handle must outlive it. One search runs
+    // at a time; start() returns at once, run() blocks.
+    class Searcher {
+      public:
+        struct Limits {
+            TimeManager::Params         tm{};
+            TimeManager::UCIConstraints constraints{};
+        };
 
-        TimeManager m_tm{};
-        TT*         m_tt{};
-        Position    m_root{};
-        // kept between searches: per thread histories and networks, the tables of the parameters
-        std::vector<std::unique_ptr<Histories>>     m_histories{};
-        std::vector<std::shared_ptr<nnue::Network>> m_networks{};
-        uint64_t                                    m_network_version{0};
-        std::unique_ptr<SearchThread::Cache>        m_cache{};
-        SearchThread::Parameters                    m_cache_params{};
+        Searcher(TT& tt, const nnue::NetworkHandle& network) noexcept : m_tt(tt), m_network(network) {}
+        ~Searcher();
 
-        void
-        clear_histories() {
-            for (const auto& h : m_histories) h->clear();
-        }
+        Searcher(const Searcher&)            = delete;
+        Searcher& operator=(const Searcher&) = delete;
 
-        void
-        set(size_t                             numThreads,
-            const SearchThread::Parameters&    params,
-            const TimeManager::Params&         tm_params,
-            const TimeManager::UCIConstraints& tm_constraints,
-            TT*                                tt,
-            const Positions&                   pos,
-            const nnue::NetworkHandle&         network);
+        // Searches in the background, printing info lines and then the bestmove. Waits for a
+        // previous search to finish first.
+        void start(const Positions& pos, const SearchThread::Parameters& params, size_t threads, const Limits& limits);
 
-        // Runs the search, prints bestmove and returns (nodes, time in ms times threads).
-        std::pair<uint64_t, uint64_t>
-        start(const std::function<void()>& cb);
+        // Searches on the calling thread, prints the bestmove and returns the nodes searched.
+        uint64_t run(const Positions& pos, const SearchThread::Parameters& params, size_t threads, const Limits& limits);
+
+        // The search ends as soon as possible; its bestmove still gets printed.
+        void stop();
+        void ponderhit();
+        // Blocks until the running search (if any) printed its bestmove.
+        void wait();
+        [[nodiscard]] bool searching() const { return m_searching.load(); }
+
+        // Forgets what the threads learned (new game). Not while searching.
+        void clear();
+
+      private:
+        // kept between searches
+        struct ThreadState {
+            Histories                      histories{};
+            std::shared_ptr<nnue::Network> network{};
+        };
+
+        void prepare(const Positions& pos, const SearchThread::Parameters& params, size_t threads, const Limits& limits);
+        uint64_t search_and_report();
 
         // Each finished thread votes for its move, weighted by its depth and by how much its score
         // beats the worst one; a mate found by any thread wins.
-        [[nodiscard]] const SearchThread*
-        best_thread() const;
+        [[nodiscard]] const SearchThread* best_thread() const;
 
-        [[nodiscard]] uint64_t
-        get_total_nodes() const {
-            uint64_t total = 0;
-            for (const auto& t : threads) total += t->m_statistics.nodes;
-            return total;
-        }
+        TT&                        m_tt;
+        const nnue::NetworkHandle& m_network;
+        TimeManager                m_tm{};
+        Position                   m_root{};
 
-        void
-        stop_all() {
-            m_tm.end_ponder();
-            m_tm.stop();
-        }
+        std::vector<std::unique_ptr<ThreadState>>  m_states{};
+        uint64_t                                   m_network_version{0};
+        std::unique_ptr<SearchThread::Cache>       m_cache{};
+        SearchThread::Parameters                   m_cache_params{};
+        std::vector<std::unique_ptr<SearchThread>> m_threads{}; // of the current search
 
-        void
-        ponderhit() {
-            m_tm.ponderhit();
-        }
+        std::atomic<bool> m_searching{false};
+        std::jthread      m_main{}; // runs a search started with start()
     };
 } // namespace chepp
 

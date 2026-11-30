@@ -21,15 +21,15 @@ namespace chepp {
         std::vector<int>  prev_evals(static_cast<size_t>(n_lines), evaluate());
         std::vector<Line> lines;
 
-        const int max_depth = std::min(m_tm->depth_limit(), MAX_PLY - 1);
-        for (int depth = 1; depth <= max_depth && !m_tm->should_stop(); ++depth) {
+        const int max_depth = std::min(m_tm.depth_limit(), MAX_PLY - 1);
+        for (int depth = 1; depth <= max_depth && !m_tm.should_stop(); ++depth) {
             m_root_excluded.clear();
             lines.clear();
             for (int k = 0; k < n_lines; ++k) {
                 if (k > 0) m_search_stack[0].best_move = Move::none();
                 const int eval = AspirationWindow(depth, prev_evals[static_cast<size_t>(k)], k == 0);
                 assert(eval > -INF && eval < INF);
-                if (m_tm->should_stop()) break;
+                if (m_tm.should_stop()) break;
 
                 const SearchStack::Node& root = m_search_stack[0];
                 if (root.best_move == Move::none()) break;
@@ -40,7 +40,7 @@ namespace chepp {
             }
             m_root_excluded.clear();
 
-            if (m_tm->should_stop() || lines.empty()) { // the iteration was cut short, its result is discarded
+            if (m_tm.should_stop() || lines.empty()) { // the iteration was cut short, its result is discarded
                 break;
             }
             // the first line is the move played; the others are shown best first
@@ -68,20 +68,20 @@ namespace chepp {
                                  format_score(lines[k].score),
                                  m_statistics.nodes,
                                  m_statistics.nodes * 1000 / static_cast<uint64_t>(elapsed),
-                                 m_tt->hashfull(),
+                                 m_tt.hashfull(),
                                  m_statistics.tb_hits,
                                  elapsed,
                                  format_pv_line(lines[k].pv));
                 }
                 std::fflush(stdout);
 
-                if (m_tm->soft_limit_reached(time_scale(depth, stability, score_drop))) {
-                    m_tm->stop();
+                if (m_tm.soft_limit_reached(time_scale(depth, stability, score_drop))) {
+                    m_tm.stop();
                 }
             }
         }
         if (m_thread_id == 0) {
-            m_tm->stop();
+            m_tm.stop();
         }
     }
 
@@ -126,7 +126,7 @@ namespace chepp {
     SearchThread::AspirationWindow(const int depth, const int prev_eval, const bool primary) {
         if (depth < m_parameters.asp_depth) {
             const int eval = Negamax(depth, -INF_SCORE, INF_SCORE, false);
-            if (primary && (!m_tm->should_stop() || root_best_move == Move::none())) {
+            if (primary && (!m_tm.should_stop() || root_best_move == Move::none())) {
                 set_root_best();
             }
             return eval;
@@ -138,7 +138,7 @@ namespace chepp {
 
         int eval = Negamax(depth, alpha, beta, false);
 
-        if (m_tm->should_stop()) {
+        if (m_tm.should_stop()) {
             return eval;
         }
 
@@ -153,7 +153,7 @@ namespace chepp {
             }
 
             eval = Negamax(depth, alpha, beta, false);
-            if (m_tm->should_stop()) {
+            if (m_tm.should_stop()) {
                 return eval;
             }
         }
@@ -176,7 +176,7 @@ namespace chepp {
         }
 
         if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) {
-            m_tm->update_time();
+            m_tm.update_time();
         }
 
         const int         alpha_org = alpha;
@@ -212,7 +212,7 @@ namespace chepp {
         }
 
         // Probe the TT to see if we have a candidate score
-        auto       tt_hit   = m_tt->probe(ss().position->hash());
+        auto       tt_hit   = m_tt.probe(ss().position->hash());
         const Move tt_move  = tt_hit.has_value() ? tt_hit->move : Move::none();
         const int  tt_score = tt_hit.has_value() ? TT::read_score(tt_hit->score, ply()) : 0;
         if (!is_pv && tt_hit.has_value() && ss().excluded == Move::none() && tt_hit->depth >= depth) {
@@ -230,12 +230,12 @@ namespace chepp {
             ss().raw_eval           = 0;
         } else {
             ss().raw_eval    = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
-            ss().static_eval = eval = m_correction->correct(pos(), ss().raw_eval);
+            ss().static_eval = eval = m_correction.correct(pos(), ss().raw_eval);
         }
 
         if (!is_root && ss().excluded == Move::none()) {
             if (const int tb = probe_tablebase(); tb != INVALID) {
-                m_tt->store(ss().position->hash(),
+                m_tt.store(ss().position->hash(),
                             static_cast<uint16_t>(std::min(depth + 6, MAX_PLY - 1)),
                             static_cast<int16_t>(TT::store_score(tb, ply())),
                             TT::EXACT,
@@ -275,7 +275,7 @@ namespace chepp {
                 int score = -Negamax(depth - reduction, -beta, -beta + 1, !cutnode);
                 undo_move();
 
-                if (m_tm->should_stop()) {
+                if (m_tm.should_stop()) {
                     return 0;
                 }
 
@@ -305,7 +305,7 @@ namespace chepp {
                     undo_move();
 
                     if (score >= rbeta) {
-                        m_tt->store(ss().position->hash(),
+                        m_tt.store(ss().position->hash(),
                                     static_cast<uint16_t>(depth - sp.probcut_reduction + 1),
                                     static_cast<int16_t>(TT::store_score(score, ply())),
                                     TT::LOWER,
@@ -417,7 +417,7 @@ namespace chepp {
 
             const uint64_t nodes_before = m_statistics.nodes;
             do_move(m);
-            m_tt->prefetch(ss().position->hash());
+            m_tt.prefetch(ss().position->hash());
             move_count++;
 
             explored.push_back({m, false, false, 0});
@@ -461,7 +461,7 @@ namespace chepp {
                 m_root_move_nodes[m.raw() & 0xFFF] += m_statistics.nodes - nodes_before;
             }
 
-            if (m_tm->should_stop()) {
+            if (m_tm.should_stop()) {
                 if (!is_root) return 0;
                 break; // keep the best of the moves fully searched at the root
             }
@@ -525,8 +525,8 @@ namespace chepp {
         TT::Bound bound = (best_score >= beta)                  ? TT::LOWER
                           : (best_score <= alpha_org || !is_pv) ? TT::UPPER
                                                                 : TT::EXACT;
-        if (ss().excluded == Move::none() && !m_tm->should_stop())
-            m_tt->store(ss().position->hash(),
+        if (ss().excluded == Move::none() && !m_tm.should_stop())
+            m_tt.store(ss().position->hash(),
                         static_cast<uint16_t>(depth),
                         static_cast<int16_t>(TT::store_score(best_score, ply())),
                         bound,
@@ -537,11 +537,11 @@ namespace chepp {
             ss().best_move = local_best_move;
         }
 
-        if (!in_check && ss().excluded == Move::none() && !m_tm->should_stop() &&
+        if (!in_check && ss().excluded == Move::none() && !m_tm.should_stop() &&
             (local_best_move == Move::none() || !pos->is_capture(local_best_move)) &&
             !(bound == TT::LOWER && best_score <= ss().static_eval) &&
             !(bound == TT::UPPER && best_score >= ss().static_eval) && std::abs(best_score) < MATE_IN_MAX_PLY) {
-            m_correction->update(pos(), depth, best_score - ss().static_eval);
+            m_correction.update(pos(), depth, best_score - ss().static_eval);
         }
 
         return best_score;
@@ -551,7 +551,7 @@ namespace chepp {
     SearchThread::QSearch(int alpha, int beta) {
         m_statistics.nodes++;
         ss().pv_len = 0;
-        if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) m_tm->update_time();
+        if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) m_tm.update_time();
 
         const bool              is_pv     = beta - alpha > 1;
         const int               alpha_org = alpha;
@@ -562,7 +562,7 @@ namespace chepp {
         if (ply() >= MAX_PLY - 1) return evaluate();
         if (is_draw()) return 0;
 
-        const auto tt_hit   = m_tt->probe(ss().position->hash());
+        const auto tt_hit   = m_tt.probe(ss().position->hash());
         const Move tt_move  = tt_hit.has_value() ? tt_hit->move : Move::none();
         const int  tt_score = tt_hit.has_value() ? TT::read_score(tt_hit->score, ply()) : 0;
         if (!is_pv && tt_hit.has_value()) {
@@ -577,7 +577,7 @@ namespace chepp {
         int best_eval = -INF;
         if (!in_check) {
             ss().raw_eval = tt_hit.has_value() ? tt_hit->static_eval : evaluate();
-            stand_pat     = m_correction->correct(pos(), ss().raw_eval);
+            stand_pat     = m_correction.correct(pos(), ss().raw_eval);
             if (stand_pat >= beta) return stand_pat;
             if (stand_pat > alpha) alpha = stand_pat;
             best_eval = stand_pat;
@@ -607,14 +607,14 @@ namespace chepp {
             }
 
             do_move(m);
-            m_tt->prefetch(ss().position->hash());
+            m_tt.prefetch(ss().position->hash());
             move_count++;
 
             const int score = -QSearch(-beta, -alpha);
 
             undo_move();
 
-            if (m_tm->should_stop()) {
+            if (m_tm.should_stop()) {
                 return 0;
             }
 
@@ -633,7 +633,7 @@ namespace chepp {
         }
 
         const TT::Bound bound = best_eval >= beta ? TT::LOWER : best_eval > alpha_org ? TT::EXACT : TT::UPPER;
-        m_tt->store(ss().position->hash(),
+        m_tt.store(ss().position->hash(),
                     0,
                     static_cast<int16_t>(TT::store_score(best_eval, ply())),
                     bound,
@@ -643,74 +643,106 @@ namespace chepp {
         return best_eval;
     }
 
-    void
-    SearchThreadHandler::set(const size_t                                numThreads,
-        const SearchThread::Parameters&             params,
-        const TimeManager::Params&                  tm_params,
-        const TimeManager::UCIConstraints&          tm_constraints,
-        TT*                                         tt,
-        const Positions&                            pos,
-        const nnue::NetworkHandle& network) {
-        m_nb_threads = numThreads;
-        threads.clear();
-        threads.reserve(m_nb_threads);
-        workers.clear();
-        workers.reserve(m_nb_threads);
-        m_tm.configure(tm_params, pos.last().side_to_move(), tm_constraints);
-        m_tt = tt;
-        m_root = pos.last();
-        while (m_histories.size() < m_nb_threads) {
-            m_histories.emplace_back(std::make_unique<Histories>());
-        }
-        for (const auto& h : m_histories) h->clear_move_ordering();
+    Searcher::~Searcher() {
+        stop();
+        wait();
+    }
 
-        if (m_network_version != network.version()) {
-            m_networks.clear();
-            m_network_version = network.version();
+    void
+    Searcher::start(const Positions& pos, const SearchThread::Parameters& params, const size_t threads, const Limits& limits) {
+        wait();
+        prepare(pos, params, threads, limits);
+        m_searching.store(true);
+        m_main = std::jthread([this] {
+            search_and_report();
+            m_searching.store(false);
+        });
+    }
+
+    uint64_t
+    Searcher::run(const Positions& pos, const SearchThread::Parameters& params, const size_t threads, const Limits& limits) {
+        wait();
+        prepare(pos, params, threads, limits);
+        m_searching.store(true);
+        const uint64_t nodes = search_and_report();
+        m_searching.store(false);
+        return nodes;
+    }
+
+    void
+    Searcher::stop() {
+        m_tm.end_ponder();
+        m_tm.stop();
+    }
+
+    void
+    Searcher::ponderhit() {
+        m_tm.ponderhit();
+    }
+
+    void
+    Searcher::wait() {
+        if (m_main.joinable()) m_main.join();
+    }
+
+    void
+    Searcher::clear() {
+        for (const auto& state : m_states) state->histories.clear();
+    }
+
+    void
+    Searcher::prepare(const Positions& pos, const SearchThread::Parameters& params, const size_t threads, const Limits& limits) {
+        const size_t n = std::max<size_t>(threads, 1);
+        m_tm.configure(limits.tm, pos.last().side_to_move(), limits.constraints);
+        m_root = pos.last();
+
+        if (m_network_version != m_network.version()) {
+            for (const auto& state : m_states) state->network.reset();
+            m_network_version = m_network.version();
         }
-        while (m_networks.size() < m_nb_threads) {
-            m_networks.emplace_back(network.get());
+        while (m_states.size() < n) {
+            m_states.emplace_back(std::make_unique<ThreadState>());
+        }
+        for (size_t i = 0; i < n; ++i) {
+            ThreadState& state = *m_states[i];
+            state.histories.clear_move_ordering();
+            if (state.network == nullptr) state.network = m_network.get();
         }
         if (m_cache == nullptr || !(m_cache_params == params)) {
             m_cache        = SearchThread::make_cache(params);
             m_cache_params = params;
         }
 
-        for (size_t i = 0; i < m_nb_threads; i++) {
-            threads.emplace_back(std::make_unique<SearchThread>(
-                params, i, &m_tm, tt, *m_histories[i], *m_cache, pos, m_networks[i]));
+        m_threads.clear();
+        for (size_t i = 0; i < n; ++i) {
+            m_threads.emplace_back(std::make_unique<SearchThread>(
+                params, static_cast<int>(i), m_tm, m_tt, m_states[i]->histories, *m_cache, pos, m_states[i]->network));
         }
     }
 
-    std::pair<uint64_t, uint64_t>
-    SearchThreadHandler::start(const std::function<void()>& cb) {
-        workers.clear();
-        m_tt->new_generation();
+    uint64_t
+    Searcher::search_and_report() {
+        m_tt.new_generation();
 
         // a timed search of a tablebase position plays the move the DTZ tables give
         if (m_tm.has_time_limit() && !m_tm.is_pondering()) {
             if (const auto tb = probe_root(m_root); tb.has_value()) {
                 const int score = tb->wdl == TbWdl::Win ? WIN_TB : tb->wdl == TbWdl::Loss ? LOSS_TB : 0;
                 fmt::println(stdout, "info depth 1 score cp {} nodes 0 tbhits 1 pv {}", score, uci::text(tb->move));
-                threads.clear();
-                cb();
                 fmt::println(stdout, "bestmove {}", uci::text(tb->move));
                 std::fflush(stdout);
-                return {0, 0};
+                m_threads.clear();
+                return 0;
             }
         }
 
-
-        for (const auto& thread : threads) {
-            auto t = thread.get();
-            workers.emplace_back([t]() {
-                t->IterativeDeepening();
-            });
-        }
-
-        for (auto& w : workers) {
-            w.join();
-        }
+        {
+            std::vector<std::jthread> workers;
+            workers.reserve(m_threads.size());
+            for (const auto& thread : m_threads) {
+                workers.emplace_back([t = thread.get()] { t->IterativeDeepening(); });
+            }
+        } // joins
         // UCI: no bestmove while pondering, even when the search ended by itself
         while (m_tm.is_pondering()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -722,12 +754,10 @@ namespace chepp {
         if (best != nullptr && best->root_pv.size() >= 2 && best->root_pv.front() == bestmove) {
             ponder = best->root_pv[1];
         }
-        std::pair<uint64_t, uint64_t> res{get_total_nodes(), m_tm.elapsed_ms() * m_nb_threads};
+        uint64_t nodes = 0;
+        for (const auto& t : m_threads) nodes += t->m_statistics.nodes;
+        m_threads.clear();
 
-        threads.clear();
-        workers.clear();
-
-        cb();
         // UCI requires a bestmove even when the search found none (stopped early, mate, stalemate)
         if (bestmove == Move::none()) {
             const auto legal = legal_moves(m_root);
@@ -742,30 +772,29 @@ namespace chepp {
             fmt::println(stdout, "bestmove {}", uci::text(bestmove));
         }
         std::fflush(stdout);
-
-        return res;
+        return nodes;
     }
 
-    [[nodiscard]] const SearchThread*
-    SearchThreadHandler::best_thread() const {
-        if (threads.empty()) return nullptr;
-        const SearchThread* best = threads.front().get();
-        if (m_nb_threads == 1) {
+    const SearchThread*
+    Searcher::best_thread() const {
+        if (m_threads.empty()) return nullptr;
+        const SearchThread* best = m_threads.front().get();
+        if (m_threads.size() == 1) {
             return best;
         }
 
         int min_score = INF;
-        for (const auto& t : threads) {
+        for (const auto& t : m_threads) {
             if (t->completed_depth > 0) min_score = std::min(min_score, t->root_score);
         }
 
         std::unordered_map<Move, int64_t> votes;
-        for (const auto& t : threads) {
+        for (const auto& t : m_threads) {
             if (t->completed_depth == 0) continue;
             votes[t->root_best_move] += static_cast<int64_t>(t->root_score - min_score + 14) * t->completed_depth;
         }
 
-        for (const auto& t : threads) {
+        for (const auto& t : m_threads) {
             if (t->completed_depth == 0 || t->root_best_move == Move::none()) continue;
             if (best->completed_depth == 0 || best->root_best_move == Move::none()) {
                 best = t.get();

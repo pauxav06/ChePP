@@ -306,15 +306,6 @@ namespace chepp {
     };
 
     class UCIEngine {
-
-        enum class State {
-            Waiting,
-            Searching,
-            Pondering,
-            Terminated,
-        };
-        using enum State;
-
         struct Parameters {
             int                      hash_size{};
             int                      threads{};
@@ -324,14 +315,13 @@ namespace chepp {
             SearchThread::Parameters tunables;
         };
 
-        Parameters             m_params{};
-        std::atomic<State>     m_state{Waiting};
-        Positions              m_pos{};
-        SearchThreadHandler    m_thread_handler{};
-        EngineParameterHandler m_param_handler{};
-        TT                                   m_tt{}; // lifetime for the whole life of the engine
+        Parameters                           m_params{};
+        Positions                            m_pos{};
+        EngineParameterHandler               m_param_handler{};
+        TT                                   m_tt{};
         std::unique_ptr<nnue::NetworkHandle> m_network;
-        std::jthread m_worker; // destroy thread first calls join and waits before destroying TT
+        Searcher                             m_searcher; // uses m_tt and m_network, destroyed before them
+        bool                                 m_quit{false};
 
       public:
         struct Options {

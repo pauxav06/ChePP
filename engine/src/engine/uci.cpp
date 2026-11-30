@@ -15,7 +15,7 @@ namespace chepp {
     }
 
     UCIEngine::UCIEngine(std::unique_ptr<nnue::NetworkHandle> network, const Options options)
-        : m_network(std::move(network)) {
+        : m_network(std::move(network)), m_searcher(m_tt, *m_network) {
         const bool enable_tuning = options.enable_tuning;
         m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 1, 65536, [this] {
             m_tt.resize(static_cast<size_t>(m_params.hash_size));
@@ -73,12 +73,12 @@ namespace chepp {
 
     void
     UCIEngine::ucinewgame() {
-        if (m_state != Waiting) {
-            fmt::println(stdout, "info string ucinewgame failed: engine is not idle");
+        if (m_searcher.searching()) {
+            fmt::println(stdout, "info string ucinewgame ignored during a search");
             return;
         }
         m_tt.reset();
-        m_thread_handler.clear_histories();
+        m_searcher.clear();
         m_pos.clear();
         m_pos.set_fen(start_fen);
     }
@@ -106,10 +106,6 @@ namespace chepp {
 
     void
     UCIEngine::position(const std::string& cmd) {
-        if (m_state != Waiting) {
-            return;
-        }
-
         std::istringstream iss(cmd);
         std::string        token;
         iss >> token;
@@ -154,10 +150,6 @@ namespace chepp {
 
     void
     UCIEngine::go(const std::string& cmd) {
-        // a search that was told to stop may still be printing its bestmove
-        if (m_worker.joinable()) m_worker.join();
-        if (m_state != Waiting) return;
-
         TimeManager::UCIConstraints constraints;
         std::istringstream          iss(cmd);
         std::string                 token;
@@ -182,15 +174,8 @@ namespace chepp {
             }
         }
 
-        m_state = Searching;
-        m_thread_handler.set(
-            m_params.threads, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, *m_network);
-        m_worker = std::jthread([&] {
-            m_thread_handler.start([&] {
-                m_state = Waiting;
-            });
-        });
-
+        // waits for a search that was told to stop and may still be printing its bestmove
+        m_searcher.start(m_pos, m_params.tunables, static_cast<size_t>(m_params.threads), {m_params.tm, constraints});
     }
 
     void
@@ -220,11 +205,11 @@ namespace chepp {
             "8/4Q3/2p5/2k2p2/p3p3/1bq3PP/rr4N1/5B1K b - - 17 57",
             "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1",
         };
-        if (m_state != Waiting) {
+        if (m_searcher.searching()) {
             return;
         }
-        uint64_t nodes = 0;
-        uint64_t time  = 0;
+        uint64_t   nodes = 0;
+        const auto start = std::chrono::steady_clock::now();
         for (const std::string_view fen : fens) {
             ucinewgame();
             if (!m_pos.set_fen<true>(std::string{fen})) {
@@ -233,11 +218,10 @@ namespace chepp {
             }
             TimeManager::UCIConstraints constraints;
             constraints.depth = depth;
-            m_thread_handler.set(1, m_params.tunables, m_params.tm, constraints, &m_tt, m_pos, *m_network);
-            const auto [n, t] = m_thread_handler.start([] {});
-            nodes += n;
-            time += t;
+            nodes += m_searcher.run(m_pos, m_params.tunables, 1, {m_params.tm, constraints});
         }
+        const auto time = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
         ucinewgame();
         fmt::println(stdout, "{} nodes {} nps", nodes, nodes * 1000 / std::max<uint64_t>(time, 1));
         std::fflush(stdout);
@@ -245,7 +229,7 @@ namespace chepp {
 
     void
     UCIEngine::stop() {
-        m_thread_handler.stop_all();
+        m_searcher.stop();
     }
 
     void
@@ -261,7 +245,9 @@ namespace chepp {
         } else if (line.rfind("go", 0) == 0) {
             go(line);
         } else if (line.rfind("setoption", 0) == 0) {
-            if (!m_param_handler.handle_setoption(line))
+            if (m_searcher.searching()) {
+                fmt::println(stdout, "info string options cannot change during a search");
+            } else if (!m_param_handler.handle_setoption(line))
                 fmt::println(stderr, "error: unknown option or invalid value");
         } else if (line == "evaluate" || line == "eval") {
             eval();
@@ -275,10 +261,10 @@ namespace chepp {
         } else if (line == "stop") {
             stop();
         } else if (line == "ponderhit") {
-            m_thread_handler.ponderhit();
+            m_searcher.ponderhit();
         } else if (line == "quit") {
             stop();
-            m_state = Terminated;
+            m_quit = true;
         } else if (line == "perft") {
             auto start = std::chrono::high_resolution_clock::now();
             perft_divide(m_pos.last(), 7);
@@ -291,10 +277,12 @@ namespace chepp {
     int
     UCIEngine::loop(std::istream& in) {
         std::string line;
-        while (m_state != Terminated && std::getline(in, line)) {
+        while (!m_quit && std::getline(in, line)) {
             handle_command(line);
             std::fflush(stdout);
         }
+        // commands piped in end before their search does: let it finish
+        m_searcher.wait();
         return 0;
     }
 } // namespace chepp
