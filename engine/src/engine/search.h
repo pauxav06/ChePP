@@ -906,7 +906,6 @@ namespace chepp {
         start(const std::function<void()>& cb) {
             workers.clear();
             m_tt->new_generation();
-            m_tm.start();
 
 
             for (const auto& thread : threads) {

@@ -41,11 +41,6 @@ class TimeManager {
         m_params      = params;
         m_constraints = constraints;
         compute_limits(side);
-        m_stop.store(false, std::memory_order_relaxed);
-    }
-
-    void
-    start() {
         m_start = std::chrono::steady_clock::now();
         m_last  = m_start;
         m_stop.store(false, std::memory_order_relaxed);
@@ -81,7 +76,7 @@ class TimeManager {
         return m_soft_ms.has_value() && static_cast<double>(elapsed_ms()) >= *m_soft_ms * scale;
     }
 
-    // Time between start() and the last update_time().
+    // Time between configure() and the last update_time().
     [[nodiscard]] int64_t
     elapsed_ms() const {
         return std::chrono::duration_cast<std::chrono::milliseconds>(m_last - m_start).count();
