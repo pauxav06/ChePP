@@ -29,6 +29,13 @@ enum class Errc : std::uint8_t {
     LayerNotRegistered,
     TruncatedNetwork,
     TrailingNetworkData,
+    // tablebases
+    TablebasePath,
+    TablebaseUnavailable,
+    // uci options
+    UnknownOption,
+    InvalidOptionValue,
+    OptionFailed,
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -48,6 +55,11 @@ describe(const Errc code) noexcept {
         case Errc::LayerNotRegistered: return "layer not registered";
         case Errc::TruncatedNetwork: return "truncated network";
         case Errc::TrailingNetworkData: return "trailing network data";
+        case Errc::TablebasePath: return "cannot load tablebases from path";
+        case Errc::TablebaseUnavailable: return "tablebases are not enabled in this build";
+        case Errc::UnknownOption: return "unknown option";
+        case Errc::InvalidOptionValue: return "invalid option value";
+        case Errc::OptionFailed: return "option failed";
     }
     return "unknown error";
 }

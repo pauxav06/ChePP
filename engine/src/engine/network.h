@@ -51,7 +51,7 @@ class NetworkHandle {
 
     bool tune() noexcept {
         if (m_tuning.exchange(true)) {
-            fmt::println(stderr, "error: tuning is already running");
+            fmt::println(stdout, "info string error: tuning is already running");
             return false;
         }
         m_worker = std::jthread([this](const std::stop_token& st) {
@@ -71,7 +71,7 @@ class NetworkHandle {
 
     bool tune_sync() noexcept {
         if (m_tuning.exchange(true)) {
-            fmt::println(stderr, "error: tuning is already running");
+            fmt::println(stdout, "info string error: tuning is already running");
             return false;
         }
         auto res = make_best_kernels(*m_registry, m_layers, std::stop_token{});

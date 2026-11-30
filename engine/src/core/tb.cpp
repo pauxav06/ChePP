@@ -12,22 +12,23 @@
 #endif
 
 namespace chepp {
-    bool
+    Result<void>
     init_tb(const std::string_view path) {
 #if CHEPP_USE_TB
-        if (!std::filesystem::exists(path)) {
-            fmt::println(stderr, "Tablebase path does not exist: {}", path);
-            return false;
+        const std::string p{path};
+        if (p.empty()) { // unloads the tables
+            tb_init("");
+            return {};
         }
-
-        if (tb_init(path.data())) {
-            return true;
+        if (!std::filesystem::exists(p)) {
+            return fail(Errc::TablebasePath, fmt::format("{} does not exist", p));
         }
-        fmt::println(stderr, "Failed to initialize TB: {}", path);
-        return false;
+        if (!tb_init(p.c_str())) {
+            return fail(Errc::TablebasePath, p);
+        }
+        return {};
 #else
-        fmt::println(stderr, "Tablebases are not enabled in this build: {}", path);
-        return false;
+        return fail(Errc::TablebaseUnavailable, std::string{path});
 #endif
     }
 

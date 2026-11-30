@@ -5,6 +5,8 @@
 #include "format.h"
 
 #include <bit>
+#include <memory>
+#include <new>
 #include <optional>
 #include <vector>
 
@@ -28,17 +30,24 @@ namespace chepp {
             int16_t static_eval{0};
         };
 
-        // Allocates (and clears) the table. Must be called before probe/store.
-        void
+        // Allocates (and clears) the table. Keeps the previous table if the memory is not available.
+        [[nodiscard]] Result<void>
         resize(const size_t mb) {
+            const size_t n     = std::max<size_t>(1, mb * 1024 * 1024 / sizeof(Cluster));
+            Cluster*     table = new (std::nothrow) Cluster[n];
+            if (table == nullptr) {
+                return fail(Errc::OptionFailed, fmt::format("cannot allocate {} MB for the hash table", mb));
+            }
+            m_clusters.reset(table);
+            m_size       = n;
             m_generation = 0;
-            m_clusters.assign(std::max<size_t>(1, mb * 1024 * 1024 / sizeof(Cluster)), Cluster{});
+            return {};
         }
 
         void
         reset() {
             m_generation = 0;
-            ranges::fill(m_clusters, Cluster{});
+            std::fill_n(m_clusters.get(), m_size, Cluster{});
         }
 
         void
@@ -109,7 +118,7 @@ namespace chepp {
         [[nodiscard]] int
         hashfull() const {
             int        used = 0;
-            const auto n    = std::min<size_t>(1000, m_clusters.size());
+            const auto n    = std::min<size_t>(1000, m_size);
             for (size_t i = 0; i < n; ++i) {
                 for (const Slot& slot : m_clusters[i].slots) {
                     used += as_int(slot.depth != 0 && slot.generation() == m_generation);
@@ -180,15 +189,16 @@ namespace chepp {
 
         [[nodiscard]] const Cluster&
         cluster(const zobrist::Hash hash) const {
-            return m_clusters[utils::mul_hi64(hash, m_clusters.size())];
+            return m_clusters[utils::mul_hi64(hash, m_size)];
         }
         [[nodiscard]] Cluster&
         cluster(const zobrist::Hash hash) {
-            return m_clusters[utils::mul_hi64(hash, m_clusters.size())];
+            return m_clusters[utils::mul_hi64(hash, m_size)];
         }
 
         uint8_t              m_generation{0};
-        std::vector<Cluster> m_clusters{};
+        std::unique_ptr<Cluster[]> m_clusters{};
+        size_t                     m_size{0};
     };
 } // namespace chepp
 

@@ -1,6 +1,7 @@
 #ifndef TB_H
 #define TB_H
 
+#include "error.h"
 #include "types.h"
 
 #include <optional>
@@ -9,7 +10,8 @@
 namespace chepp {
     class Position;
 
-    bool init_tb(std::string_view path);
+    // Loads the Syzygy tables found in `path` (directories separated as fathom expects).
+    [[nodiscard]] Result<void> init_tb(std::string_view path);
 
     // Largest piece count covered by the loaded tablebases, 0 if none are loaded.
     [[nodiscard]] unsigned tb_max_pieces();

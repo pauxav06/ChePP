@@ -17,8 +17,9 @@
 #include <vector>
 
 namespace chepp {
-    using UciCallbacT       = std::function<bool()>;
-    inline auto uci_cb_none = []() { return true; };
+    // runs after an option got a new value; an error rejects the value
+    using UciCallbacT       = std::function<Result<void>()>;
+    inline auto uci_cb_none = []() -> Result<void> { return {}; };
 
     class EngineParameter {
       public:
@@ -33,7 +34,7 @@ namespace chepp {
         };
         [[nodiscard]] virtual std::string
         uci_declare() const = 0;
-        virtual bool
+        virtual Result<void>
         parse([[maybe_unused]] const std::string& value) {
             return m_cb();
         };
@@ -61,6 +62,17 @@ namespace chepp {
         }
 
       protected:
+        // sets the value and runs the callback; a rejected value is undone
+        Result<void>
+        assign(T value) {
+            T previous = std::exchange(m_value, std::move(value));
+            if (auto ok = EngineParameter::parse({}); !ok) {
+                m_value = std::move(previous);
+                return ok;
+            }
+            return {};
+        }
+
         T  m_init{};
         T& m_value{};
     };
@@ -79,17 +91,11 @@ namespace chepp {
             return fmt::format("option name {} type check default {}", m_name, m_init ? "true" : "false");
         }
 
-        bool
+        Result<void>
         parse(const std::string& v) override {
-            if (v == "true" || v == "1") {
-                m_value = true;
-                return EngineParameter::parse(v);
-            }
-            if (v == "false" || v == "0") {
-                m_value = false;
-                return EngineParameter::parse(v);
-            }
-            return false;
+            if (v == "true" || v == "1") return assign(true);
+            if (v == "false" || v == "0") return assign(false);
+            return fail(Errc::InvalidOptionValue, fmt::format("{}: expected true or false, got {}", m_name, v));
         }
 
         [[nodiscard]] std::string
@@ -114,22 +120,15 @@ namespace chepp {
             return fmt::format("option name {} type spin default {} min {} max {}", m_name, m_init, m_min, m_max);
         }
 
-        bool parse(const std::string& v) override {
+        Result<void>
+        parse(const std::string& v) override {
             int val = 0;
-
-            auto* begin = v.data();
-            auto* end   = v.data() + v.size();
-
-            if (auto [ptr, ec] = std::from_chars(begin, end, val); ec != std::errc() || ptr != end) {
-                return false;
+            if (auto [ptr, ec] = std::from_chars(v.data(), v.data() + v.size(), val);
+                ec != std::errc() || ptr != v.data() + v.size() || val < m_min || val > m_max) {
+                return fail(Errc::InvalidOptionValue,
+                            fmt::format("{}: expected an integer in {}..{}, got {}", m_name, m_min, m_max, v));
             }
-
-            if (val < m_min || val > m_max) {
-                return false;
-            }
-
-            m_value = val;
-            return EngineParameter::parse(v);
+            return assign(val);
         }
 
         [[nodiscard]] std::string
@@ -162,13 +161,12 @@ namespace chepp {
             return res;
         }
 
-        bool
+        Result<void>
         parse(const std::string& v) override {
-            if (std::ranges::find(m_choices, v) != m_choices.end()) {
-                m_value = v;
-                return EngineParameter::parse(v);
+            if (std::ranges::find(m_choices, v) == m_choices.end()) {
+                return fail(Errc::InvalidOptionValue, fmt::format("{}: {} is not one of its choices", m_name, v));
             }
-            return false;
+            return assign(v);
         }
 
         [[nodiscard]] std::string
@@ -189,15 +187,15 @@ namespace chepp {
             : ValueEngineParameter(name, underlying, std::move(init), std::move(cb)) {
         }
 
+        // UCI writes the empty string as <empty>
         [[nodiscard]] std::string
         uci_declare() const override {
-            return fmt::format("option name {} type string default {}", m_name, m_init);
+            return fmt::format("option name {} type string default {}", m_name, m_init.empty() ? "<empty>" : m_init);
         }
 
-        bool
+        Result<void>
         parse(const std::string& v) override {
-            m_value = v;
-            return EngineParameter::parse(v);
+            return assign(v == "<empty>" ? std::string{} : v);
         }
 
         [[nodiscard]] std::string
@@ -217,7 +215,7 @@ namespace chepp {
             return fmt::format("option name {} type button", m_name);
         }
 
-        bool
+        Result<void>
         parse(const std::string& v) override {
             return EngineParameter::parse(v);
         }
@@ -235,7 +233,7 @@ namespace chepp {
         add(Args&&... args) {
             auto param                  = std::make_unique<T>(std::forward<Args>(args)...);
             T*   ptr                    = param.get();
-            m_params_map[param->name()] = ptr;
+            m_params_map[lower(param->name())] = ptr;
             m_params.push_back(std::move(param));
             return ptr;
         }
@@ -247,60 +245,39 @@ namespace chepp {
             }
         }
 
-        bool
-        set(const std::string& name, const std::string& value) {
-            auto it = m_params_map.find(name);
-            if (it == m_params_map.end()) {
-                return false;
-            }
-            return it->second->parse(value);
-        }
-
-        bool
+        // setoption name <name> [value <value>]; names are case-insensitive
+        Result<void>
         handle_setoption(const std::string& command) {
             std::istringstream iss(command);
             std::string        token;
-            iss >> token;
-            iss >> token;
-
+            iss >> token >> token;
             if (token != "name") {
-                return false;
+                return fail(Errc::UnknownOption, "expected: setoption name <name> [value <value>]");
             }
 
-            std::string name, value;
-            std::string word;
-
-            while (iss >> word) {
-                if (word == "value") {
-                    break;
-                }
-                if (!name.empty()) {
-                    name += " ";
-                }
+            std::string name, word;
+            while (iss >> word && word != "value") {
+                if (!name.empty()) name += ' ';
                 name += word;
             }
-
+            std::string value;
             std::getline(iss, value);
-            if (!value.empty() && value[0] == ' ') {
-                value.erase(0, 1);
-            }
+            if (!value.empty() && value.front() == ' ') value.erase(0, 1);
 
-            if (name.empty()) {
-                return false;
-            }
-
-            auto it = m_params_map.find(name);
+            const auto it = m_params_map.find(lower(name));
             if (it == m_params_map.end()) {
-                return false;
-            }
-
-            if (value.empty()) {
-                value = "true";
+                return fail(Errc::UnknownOption, name);
             }
             return it->second->parse(value);
         }
 
       private:
+        [[nodiscard]] static std::string
+        lower(std::string s) {
+            std::ranges::transform(s, s.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        }
+
         std::vector<std::unique_ptr<EngineParameter>>     m_params{};
         std::unordered_map<std::string, EngineParameter*> m_params_map{};
     };

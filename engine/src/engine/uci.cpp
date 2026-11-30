@@ -7,7 +7,9 @@ namespace chepp {
     Result<std::unique_ptr<UCIEngine>>
     UCIEngine::create(std::unique_ptr<nnue::NetworkHandle> network, const Options options) {
         std::unique_ptr<UCIEngine> engine{new UCIEngine(std::move(network), options)};
-        engine->m_tt.resize(static_cast<size_t>(engine->m_params.hash_size));
+        if (auto ok = engine->m_tt.resize(static_cast<size_t>(engine->m_params.hash_size)); !ok) {
+            return tl::unexpected{std::move(ok.error())};
+        }
         if (auto ok = engine->m_pos.set_fen<true>(start_fen); !ok) {
             return tl::unexpected{std::move(ok.error())};
         }
@@ -18,9 +20,7 @@ namespace chepp {
         : m_network(std::move(network)), m_searcher(m_tt, *m_network) {
         const bool enable_tuning = options.enable_tuning;
         m_param_handler.add<EngineParamSpin>("Hash", m_params.hash_size, 64, 1, 65536, [this] {
-            m_tt.resize(static_cast<size_t>(m_params.hash_size));
-            fmt::println(stdout, "info string Hash {}", m_params.hash_size);
-            return true;
+            return m_tt.resize(static_cast<size_t>(m_params.hash_size));
         });
         m_param_handler.add<EngineParamSpin>(
             "Threads", m_params.threads, 1, 1, std::thread::hardware_concurrency());
@@ -28,24 +28,21 @@ namespace chepp {
         m_param_handler.add<EngineParamCheck>("Ponder", m_params.ponder, false);
         m_param_handler.add<EngineParamSpin>("Move Overhead", m_params.tm.safety_margin, 50, 0, 5000);
         m_param_handler.add<EngineParamString>("SyzygyPath", m_params.tb_path, "", [this] {
-            const bool init_ok = init_tb(m_params.tb_path);
-            if (init_ok) {
-                fmt::println(stdout, "info string set tb path");
-            } else {
-                fmt::println(stderr, "error: failed to set tb path");
+            if (auto ok = init_tb(m_params.tb_path); !ok) return ok;
+            if (!m_params.tb_path.empty()) {
+                fmt::println(stdout, "info string tablebases loaded, up to {} pieces", tb_max_pieces());
             }
-            return init_ok;
+            return Result<void>{};
         });
         m_param_handler.add<EngineParamButton>("Clear Hash", [this] {
             m_tt.reset();
-            fmt::println(stdout, "info string Hash cleared");
-            return true;
+            return Result<void>{};
         });
         m_param_handler.add<EngineParamButton>("Tune", [this] {
-            return m_network->tune_sync();
+            return m_network->tune_sync() ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
         });
         m_param_handler.add<EngineParamButton>("Tune Async", [this] {
-            return m_network->tune();
+            return m_network->tune() ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
         });
         if (enable_tuning) {
             const auto add_spin = [this](const char* name, int& value, const int min, const int max) {
@@ -128,13 +125,13 @@ namespace chepp {
         auto movegen{uci::parse<Fen>(fen).and_then(&Position::from_fen)};
 
         if (!movegen.has_value()) {
-            fmt::println(stderr, "error: {}", movegen.error());
+            fmt::println(stdout, "info string error: {}", movegen.error());
             return;
         }
         if (iss >> token && token == "moves") {
             auto err = parse_moves(iss, *movegen);
             if (!err.has_value()) {
-                fmt::println(stderr, "error: {}", err.error());
+                fmt::println(stdout, "info string error: {}", err.error());
                 return;
             }
             moves = *err;
@@ -142,7 +139,7 @@ namespace chepp {
 
         Positions temp{};
         if (auto err = temp.set_fen<true>(fen, moves); !err) {
-            fmt::println(stderr, "error: {}", err.error());
+            fmt::println(stdout, "info string error: {}", err.error());
             return;
         }
         m_pos = temp;
@@ -238,7 +235,7 @@ namespace chepp {
         for (const std::string_view fen : fens) {
             ucinewgame();
             if (!m_pos.set_fen<true>(std::string{fen})) {
-                fmt::println(stderr, "error: bad bench fen {}", fen);
+                fmt::println(stdout, "info string error: bad bench fen {}", fen);
                 return;
             }
             TimeManager::UCIConstraints constraints;
@@ -272,8 +269,8 @@ namespace chepp {
         } else if (line.rfind("setoption", 0) == 0) {
             if (m_searcher.searching()) {
                 fmt::println(stdout, "info string options cannot change during a search");
-            } else if (!m_param_handler.handle_setoption(line))
-                fmt::println(stderr, "error: unknown option or invalid value");
+            } else if (auto ok = m_param_handler.handle_setoption(line); !ok)
+                fmt::println(stdout, "info string error: {}", ok.error());
         } else if (line == "evaluate" || line == "eval") {
             eval();
         } else if (line == "bench" || line.rfind("bench ", 0) == 0) {
