@@ -33,6 +33,10 @@ namespace chepp {
 
             Move best_move{Move::none()};
 
+            // principal variation from this node, filled at PV nodes
+            std::array<Move, MAX_PLY> pv{};
+            int                       pv_len{0};
+
             Move               killer1{Move::none()};
             Move               killer2{Move::none()};
             History*           continuation_history{};
@@ -64,6 +68,13 @@ namespace chepp {
         operator[](const int i) const {
             assert(i >= 0 && i <= ply());
             return m_nodes[i];
+        }
+
+        // the node one ply deeper, still holding what its last search left there
+        [[nodiscard]] const Node&
+        child() const {
+            assert(ply() + 1 < MAX_PLY);
+            return m_nodes[ply() + 1];
         }
 
         void

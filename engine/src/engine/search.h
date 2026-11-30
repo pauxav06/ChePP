@@ -77,6 +77,8 @@ namespace chepp {
 
             MoveSelector::Params scoring_parameters{};
 
+            int multipv{1};
+
             bool operator==(const Parameters&) const = default;
         };
 
@@ -161,6 +163,8 @@ namespace chepp {
         Statistics  m_statistics;
         SearchStack m_search_stack;
         Move        root_best_move;
+        std::vector<Move> root_pv{};
+        std::vector<Move> m_root_excluded{}; // root moves skipped: the lines already found this iteration
         int         completed_depth{0};
         int         root_score{-INF};
         std::array<uint64_t, 4096> m_root_move_nodes{};
@@ -238,42 +242,21 @@ namespace chepp {
                    is_insufficient_material(ss().position());
         }
 
-        [[nodiscard]] std::vector<Move>
-        get_pv(Positions positions, const Move first_move) const {
-            Move     move = first_move;
-            std::vector<Move> moves{};
-            while (true) {
-                if (!is_legal_move(positions.last(), move)) {
-                    break;
-                }
-                if (positions.ply() >= MAX_PLY) {
-                    break;
-                }
-                moves.push_back(move);
-                positions.do_move(move);
-                if (positions.is_repetition() || positions.last().halfmove_clock() >= 100) {
-                    positions.undo_move();
-                    break;
-                }
-                auto tt_hit = m_tt->probe(positions.last().hash());
-                if (!tt_hit.has_value()) {
-                    break;
-                }
-                if (moves.size() == MAX_MOVES) {
-                    break;
-                }
-                move = tt_hit->move;
-            }
-            return moves;
-        }
-
         static std::string
         format_pv_line(const std::vector<Move>& pv_line) {
             std::string out;
             for (const auto m : pv_line) {
-                fmt::format_to(std::back_inserter(out), "{} ", uci::text(m));
+                if (!out.empty()) out += ' ';
+                out += uci::to_string(m);
             }
             return out;
+        }
+
+        static std::string
+        format_score(const int score) {
+            if (score >= MATE_IN_MAX_PLY) return fmt::format("mate {}", (MATE - score + 1) / 2);
+            if (score <= MATED_IN_MAX_PLY) return fmt::format("mate {}", -(score - MATED) / 2);
+            return fmt::format("cp {}", score);
         }
 
         void
@@ -281,8 +264,14 @@ namespace chepp {
 
         [[nodiscard]] double
         time_scale(int depth, int stability, int score_drop) const;
+        void
+        set_root_best();
+
+        void
+        update_pv(Move move);
+
         int
-        AspirationWindow(int depth, int prev_eval);
+        AspirationWindow(int depth, int prev_eval, bool primary);
         int
         Negamax(int depth, int alpha, int beta, bool cutnode);
         int
@@ -291,52 +280,73 @@ namespace chepp {
 
     inline void
     SearchThread::IterativeDeepening() {
-        int prev_eval        = evaluate();
         m_statistics.t_start = std::chrono::high_resolution_clock::now();
         Move prev_best       = Move::none();
         int  stability       = 0;
 
+        const int n_legal = static_cast<int>(legal_moves(m_base_pos.last()).size());
+        const int n_lines = m_thread_id == 0 ? std::clamp(m_parameters.multipv, 1, std::max(n_legal, 1)) : 1;
+
+        struct Line {
+            Move              move;
+            int               score;
+            std::vector<Move> pv;
+        };
+        std::vector<int>  prev_evals(static_cast<size_t>(n_lines), evaluate());
+        std::vector<Line> lines;
+
         const int max_depth = std::min(m_tm->depth_limit(), MAX_PLY - 1);
         for (int depth = 1; depth <= max_depth && !m_tm->should_stop(); ++depth) {
-            const int eval = AspirationWindow(depth, prev_eval);
-            assert(eval > -INF && eval < INF);
+            m_root_excluded.clear();
+            lines.clear();
+            for (int k = 0; k < n_lines; ++k) {
+                if (k > 0) m_search_stack[0].best_move = Move::none();
+                const int eval = AspirationWindow(depth, prev_evals[static_cast<size_t>(k)], k == 0);
+                assert(eval > -INF && eval < INF);
+                if (m_tm->should_stop()) break;
 
-            if (m_tm->should_stop()) { // the iteration was cut short, its result is discarded
+                const SearchStack::Node& root = m_search_stack[0];
+                if (root.best_move == Move::none()) break;
+                std::vector<Move> pv{root.best_move};
+                if (root.pv_len > 0 && root.pv[0] == root.best_move) pv.assign(root.pv.begin(), root.pv.begin() + root.pv_len);
+                lines.push_back({root.best_move, eval, std::move(pv)});
+                m_root_excluded.push_back(root.best_move);
+            }
+            m_root_excluded.clear();
+
+            if (m_tm->should_stop() || lines.empty()) { // the iteration was cut short, its result is discarded
                 break;
             }
-            const int score_drop = prev_eval - eval;
-            prev_eval            = eval;
-            completed_depth      = depth;
-            root_score           = eval;
+            // the first line is the move played; the others are shown best first
+            std::stable_sort(lines.begin() + 1, lines.end(), [](const Line& x, const Line& y) { return x.score > y.score; });
+            const int eval       = lines.front().score;
+            const int score_drop = prev_evals.front() - eval;
+            for (size_t k = 0; k < lines.size(); ++k) prev_evals[k] = lines[k].score;
+            completed_depth = depth;
+            root_score      = eval;
 
             stability     = root_best_move == prev_best ? std::min(stability + 1, 4) : 0;
             prev_best     = root_best_move;
 
             if (m_thread_id == 0) {
-                std::string score;
-                if (eval >= MATE_IN_MAX_PLY) {
-                    score = fmt::format("mate {}", (MATE - eval + 1) / 2);
-                } else if (eval <= MATED_IN_MAX_PLY) {
-                    score = fmt::format("mate {}", -(eval - MATED) / 2);
-                } else {
-                    score = fmt::format("cp {}", eval);
-                }
-
                 const auto elapsed = std::max<int64_t>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::high_resolution_clock::now() - m_statistics.t_start)
                         .count(),
                     1);
-                const auto pv = get_pv(m_base_pos, root_best_move);
-                fmt::println(stdout,
-                             "info score {} depth {} nodes {} nps {} hashfull {} tbhits {} pv {}",
-                             score,
-                             depth,
-                             m_statistics.nodes,
-                             m_statistics.nodes * 1000 / static_cast<uint64_t>(elapsed),
-                             m_tt->hashfull(),
-                             m_statistics.tb_hits,
-                             format_pv_line(pv));
+                for (size_t k = 0; k < lines.size(); ++k) {
+                    fmt::println(stdout,
+                                 "info depth {} multipv {} score {} nodes {} nps {} hashfull {} tbhits {} time {} pv {}",
+                                 depth,
+                                 k + 1,
+                                 format_score(lines[k].score),
+                                 m_statistics.nodes,
+                                 m_statistics.nodes * 1000 / static_cast<uint64_t>(elapsed),
+                                 m_tt->hashfull(),
+                                 m_statistics.tb_hits,
+                                 elapsed,
+                                 format_pv_line(lines[k].pv));
+                }
                 std::fflush(stdout);
 
                 if (m_tm->soft_limit_reached(time_scale(depth, stability, score_drop))) {
@@ -364,12 +374,34 @@ namespace chepp {
         return stability_scale[stability] * node_scale * drop_scale;
     }
 
+    inline void
+    SearchThread::set_root_best() {
+        const SearchStack::Node& root = m_search_stack[0];
+        root_best_move                = root.best_move;
+        if (root.pv_len > 0 && root.pv[0] == root.best_move) {
+            root_pv.assign(root.pv.begin(), root.pv.begin() + root.pv_len);
+        } else {
+            root_pv.assign(1, root.best_move);
+        }
+    }
+
+    inline void
+    SearchThread::update_pv(const Move move) {
+        SearchStack::Node&       node  = ss();
+        const SearchStack::Node& child = m_search_stack.child();
+        node.pv[0]        = move;
+        const int n       = std::min(child.pv_len, MAX_PLY - 1);
+        std::copy_n(child.pv.begin(), n, node.pv.begin() + 1);
+        node.pv_len = n + 1;
+    }
+
+    // primary: the first line, whose best move is the thread's result
     inline int
-    SearchThread::AspirationWindow(const int depth, const int prev_eval) {
+    SearchThread::AspirationWindow(const int depth, const int prev_eval, const bool primary) {
         if (depth < m_parameters.asp_depth) {
             const int eval = Negamax(depth, -INF_SCORE, INF_SCORE, false);
-            if (!m_tm->should_stop() || root_best_move == Move::none()) {
-                root_best_move = ss().best_move;
+            if (primary && (!m_tm->should_stop() || root_best_move == Move::none())) {
+                set_root_best();
             }
             return eval;
         }
@@ -389,9 +421,9 @@ namespace chepp {
                 window = window * m_parameters.asp_growth;
                 alpha  = std::clamp(eval - window, -INF_SCORE, INF_SCORE);
             } else if (eval >= beta) {
-                window         = window * m_parameters.asp_growth;
-                beta           = std::clamp(eval + window, -INF_SCORE, INF_SCORE);
-                root_best_move = ss().best_move;
+                window = window * m_parameters.asp_growth;
+                beta   = std::clamp(eval + window, -INF_SCORE, INF_SCORE);
+                if (primary) set_root_best();
             }
 
             eval = Negamax(depth, alpha, beta, false);
@@ -400,7 +432,7 @@ namespace chepp {
             }
         }
 
-        root_best_move = ss().best_move;
+        if (primary) set_root_best();
         return eval;
     }
 
@@ -410,6 +442,8 @@ namespace chepp {
 
         // quiescence search supposed to prevent horizon effect
         if (depth <= 0) return QSearch(alpha, beta);
+
+        ss().pv_len = 0;
 
         if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) {
             m_tm->update_time();
@@ -579,6 +613,7 @@ namespace chepp {
         while (const auto pick = selector.next()) {
             const auto [m, s] = *pick;
             if (m == ss().excluded) continue;
+            if (is_root && ranges::find(m_root_excluded, m) != m_root_excluded.end()) continue;
 
             bool  is_quiet  = ss().position->is_quiet(m);
             auto& explored  = is_quiet ? explored_quiets : explored_tacticals;
@@ -706,6 +741,7 @@ namespace chepp {
                 if (score > alpha) {
                     explored.back().alpha_raise = true;
                     alpha                       = score;
+                    if (is_pv) update_pv(m);
 
                     if (alpha >= beta) {
                         explored.back().beta_cutoff = true;
@@ -771,6 +807,7 @@ namespace chepp {
     inline int
     SearchThread::QSearch(int alpha, int beta) {
         m_statistics.nodes++;
+        ss().pv_len = 0;
         if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) m_tm->update_time();
 
         const bool              is_pv     = beta - alpha > 1;
