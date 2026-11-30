@@ -12,6 +12,9 @@ namespace chepp {
 
 [[nodiscard]] MoveList legal_moves(const Position& pos) noexcept;
 
+// Whether `move` is one of pseudo_legal_moves(pos), for moves of unknown origin (transposition table).
+[[nodiscard]] bool is_pseudo_legal(const Position& pos, Move move) noexcept;
+
 // Whether a pseudo-legal move keeps the mover's king safe.
 [[nodiscard]] bool is_legal(const Position& pos, Move move) noexcept;
 

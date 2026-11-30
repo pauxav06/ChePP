@@ -480,7 +480,6 @@ namespace chepp {
 
         improving = !in_check && (ply() < 2 || ss().static_eval > ss().prev->prev->static_eval);
 
-        MoveList moves;
 
         if (!is_pv && !in_check && !is_root && ss().excluded == Move::none()) {
             if (tt_hit.has_value() &&
@@ -519,15 +518,8 @@ namespace chepp {
 
             int rbeta = std::min(beta + sp.probcut_margin, MATE - MAX_PLY - 1);
             if (depth >= sp.probcut_depth && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit.has_value() || eval >= rbeta || tt_hit->depth < depth - 3)) {
-                if (moves.empty()) moves = pseudo_legal_moves(pos());
-                const Position& p = pos();
-                MoveSelector    move_selector{moves | std::views::filter([&p](const Move m) {
-                                                   return p.is_tactical(m) && is_legal(p, m);
-                                               }),
-                                           MoveSelector::Stage::ProbCut,
-                                           ss(),
-                                           m_parameters.scoring_parameters,
-                                           tt_move};
+                MoveSelector move_selector{
+                    MoveSelector::Stage::ProbCut, ss(), m_parameters.scoring_parameters, true, tt_move};
 
                 int score = 0;
 
@@ -568,13 +560,7 @@ namespace chepp {
 
         bool skip_quiets = false;
 
-        if (moves.empty()) moves = pseudo_legal_moves(pos());
-        const Position& p = pos();
-        MoveSelector    selector{moves | std::views::filter([&p](const Move m) { return is_legal(p, m); }),
-                              MoveSelector::Stage::Search,
-                              ss(),
-                              m_parameters.scoring_parameters,
-                              tt_move};
+        MoveSelector selector{MoveSelector::Stage::Search, ss(), m_parameters.scoring_parameters, false, tt_move};
 
         struct ExploredMove {
             Move move;
@@ -814,16 +800,7 @@ namespace chepp {
         ss().static_eval = in_check ? 0 : stand_pat;
         if (in_check) ss().raw_eval = 0;
 
-        auto       moves  = pseudo_legal_moves(ss().position());
-        const auto filter = [&](const Move move) {
-            return (in_check || pos->is_tactical(move)) && is_legal(pos(), move);
-        };
-
-        MoveSelector selector{moves | std::views::filter(filter),
-                              MoveSelector::Stage::QSearch,
-                              ss(),
-                              m_parameters.scoring_parameters,
-                              tt_move};
+        MoveSelector selector{MoveSelector::Stage::QSearch, ss(), m_parameters.scoring_parameters, !in_check, tt_move};
 
         Move best_move  = Move::none();
         int  move_count = 0;

@@ -173,7 +173,35 @@ is_legal_for(const Position& pos, const Move move) {
     return true;
 }
 
+// the pseudo-legal moves of the piece type on `from` only
+template <Color c>
+MoveList
+pseudo_legal_moves_of(const Position& pos, const PieceType pt) {
+    MoveList list;
+    if (pt != KING && pos.checkers(c).popcount() == 2) return list;
+    switch (pt) {
+        case PAWN: gen_pawn_moves<c>(pos, list); break;
+        case KNIGHT: gen_pc_moves<KNIGHT>(pos, list); break;
+        case BISHOP: gen_pc_moves<BISHOP>(pos, list); break;
+        case ROOK: gen_pc_moves<ROOK>(pos, list); break;
+        case QUEEN: gen_pc_moves<QUEEN>(pos, list); break;
+        case KING: gen_king_moves(pos, list); break;
+        default: break;
+    }
+    return list;
+}
+
 } // namespace
+
+bool
+is_pseudo_legal(const Position& pos, const Move move) noexcept {
+    if (!move.is_ok()) return false;
+    const Piece pc = pos.piece_at(move.from_sq());
+    if (pc == NO_PIECE || color_of(pc) != pos.side_to_move()) return false;
+    const MoveList moves = pos.side_to_move() == WHITE ? pseudo_legal_moves_of<WHITE>(pos, type_of(pc))
+                                                       : pseudo_legal_moves_of<BLACK>(pos, type_of(pc));
+    return ranges::find(moves, move) != moves.end();
+}
 
 MoveList
 pseudo_legal_moves(const Position& pos) noexcept {

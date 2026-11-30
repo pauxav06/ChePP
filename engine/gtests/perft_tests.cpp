@@ -43,3 +43,34 @@ namespace chepp {
         }
     }
 } // namespace chepp
+
+namespace chepp {
+    namespace {
+        void
+        check_pseudo_legal(const Position& pos, const int depth) {
+            const MoveList moves = pseudo_legal_moves(pos);
+            for (uint32_t raw = 0; raw <= 0xFFFF; ++raw) {
+                const Move m{static_cast<uint16_t>(raw)};
+                const bool expected = ranges::find(moves, m) != moves.end();
+                ASSERT_EQ(is_pseudo_legal(pos, m), expected) << uci::to_string(to_fen(pos)) << " " << raw;
+            }
+            if (depth == 0) return;
+            for (const Move m : legal_moves(pos)) {
+                Position next{pos};
+                next.do_move(m);
+                check_pseudo_legal(next, depth - 1);
+            }
+        }
+    } // namespace
+
+    TEST(EngineTest, PseudoLegalMatchesGenerator) {
+        for (const char* fen : {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                                "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+                                "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+                                "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"}) {
+            const auto pos = Position::from_fen(*uci::parse<Fen>(fen));
+            ASSERT_TRUE(pos.has_value());
+            check_pseudo_legal(*pos, 1);
+        }
+    }
+} // namespace chepp

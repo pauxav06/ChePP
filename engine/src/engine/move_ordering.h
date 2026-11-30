@@ -17,37 +17,33 @@ namespace chepp {
             int good_capture    = 10'000'000;
         };
 
-        template <std::ranges::range Range>
-        MoveSelector(Range&&                  moves,
-                     const Stage              stage,
+        // The TT move is returned first, checked against the position, before the other moves are
+        // generated. tactical_only keeps captures and promotions.
+        MoveSelector(const Stage              stage,
                      const SearchStack::Node& ss,
                      const Params&            params,
+                     const bool               tactical_only,
                      const Move               tt_move = Move::none())
-            : m_stage(stage), m_ss(ss), m_params(params), m_tt_move(tt_move),
-              m_list(moves, std::bind_front(&MoveSelector::score_move, this)) {
-            m_remaining = m_list.size();
+            : m_stage(stage), m_ss(ss), m_params(params), m_tt_move(tt_move), m_tactical_only(tactical_only) {
+            const Position& pos = m_ss.position();
+            m_tt_pending        = tt_move.is_ok() && is_pseudo_legal(pos, tt_move) &&
+                           (!tactical_only || pos.is_tactical(tt_move)) && is_legal(pos, tt_move);
         }
 
         [[nodiscard]] bool
-        has_next() const {
+        has_next() {
+            if (m_tt_pending) return true;
+            if (!m_generated) generate();
             return m_remaining > 0;
-        }
-        [[nodiscard]] bool
-        empty() const {
-            return m_remaining == 0;
-        }
-        [[nodiscard]] size_t
-        remaining() const {
-            return m_remaining;
-        }
-        [[nodiscard]] size_t
-        size() const {
-            return m_list.size();
         }
 
         std::pair<Move, MoveScoreT>
         next() {
             assert(has_next());
+            if (m_tt_pending) {
+                m_tt_pending = false;
+                return {m_tt_move, m_params.tt_bonus};
+            }
 
             size_t     best_idx   = 0;
             MoveScoreT best_score = m_list[0].score;
@@ -113,10 +109,6 @@ namespace chepp {
       private:
         MoveScoreT
         score_move(const Move m) const {
-            if (m == m_tt_move) {
-                return m_params.tt_bonus;
-            }
-
             const Piece attacker = m_ss.position->piece_at(m.from_sq());
             const Piece victim   = m_ss.position->is_capture(m) ? m_ss.position->captured_by_move(m) : NO_PIECE;
 
@@ -163,10 +155,24 @@ namespace chepp {
             return static_cast<int>(idx(victim)) * 10 + static_cast<int>(idx(KING) - idx(attacker));
         }
 
+        void
+        generate() {
+            m_generated         = true;
+            const Position& pos = m_ss.position();
+            for (const Move m : pseudo_legal_moves(pos)) {
+                if (m == m_tt_move || (m_tactical_only && !pos.is_tactical(m)) || !is_legal(pos, m)) continue;
+                m_list.push_back({m, score_move(m)});
+            }
+            m_remaining = m_list.size();
+        }
+
         Stage                    m_stage;
         const SearchStack::Node& m_ss;
         const Params&            m_params;
         Move                     m_tt_move;
+        bool                     m_tactical_only;
+        bool                     m_tt_pending{false};
+        bool                     m_generated{false};
         ScoredMoveList           m_list;
         size_t                   m_remaining{0};
     };

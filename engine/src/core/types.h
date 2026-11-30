@@ -699,6 +699,8 @@ namespace chepp {
         using Base::end;
         using Base::size;
 
+        ScoredMoveList() = default;
+
         template <typename ScoringFn, ranges::range Range>
             requires std::is_invocable_r_v<MoveScoreT, ScoringFn, Move>
         ScoredMoveList(Range&& move_list, ScoringFn&& scoring_fn) {
