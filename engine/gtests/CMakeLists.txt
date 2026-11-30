@@ -51,3 +51,9 @@ target_link_libraries(nnue_test PRIVATE
         GTest::gtest GTest::gtest_main ChePP_core ChePP_nnue
         options compat warnings optimization noexcept)
 gtest_discover_tests(nnue_test)
+
+add_executable(uci_test uci_test.cpp core_environment.cpp)
+target_link_libraries(uci_test PRIVATE
+        GTest::gtest GTest::gtest_main ChePP_core ChePP_nnue ChePP_engine
+        options compat warnings optimization noexcept)
+gtest_discover_tests(uci_test)
