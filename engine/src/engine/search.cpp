@@ -284,12 +284,6 @@ namespace chepp {
             }
 
             const Parameters& sp = m_parameters;
-            // razoring: far below alpha at low depth, only captures could bring the score back
-            if (depth <= sp.razor_depth && eval + sp.razor_base + sp.razor_mult * depth * depth < alpha) {
-                const int score = qsearch(alpha - 1, alpha);
-                if (score < alpha) return score;
-            }
-
             if (ply() >= 2 && depth < sp.rfp_depth && eval >= beta &&
                 pos->occupancy().popcount() > 4 // disable when nnue uses last bucket with high evals
                 && eval - ((depth - as_int(improving)) * sp.rfp_margin) - ss().prev->static_eval / sp.rfp_parent_eval_div >= beta &&
