@@ -6,8 +6,10 @@
 
 #include <hwy/aligned_allocator.h>
 
+#include <bit>
 #include <cstring>
 #include <tuple>
+#include <utility>
 
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -295,9 +297,12 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
     Biases                     m_biases;
 };
 
-// Input read as 4-byte chunks; the indices of the non-zero chunks are gathered with CompressStore, then
-// each of them is broadcast against that chunk's weights for every output. Weights are chunk major so
-// a chunk's weights for all outputs are contiguous.
+#if !HWY_HAVE_SCALABLE
+
+// Input read as 4-byte chunks; for each vector of chunks the non-zero ones are found as a bitmask and
+// walked lowest bit first, each broadcast against that chunk's weights for every output. Weights are
+// chunk major so a chunk's weights for all outputs are contiguous. Needs the lane count at compile
+// time (bitmask of one vector), hence not on scalable targets.
 template <IsU8I8Affine Op, AffineSimdSparse cfg>
     requires(is_power_of_two(cfg.unroll) && cfg.unroll <= 8)
 struct KernelDef<Op, cfg> final : Kernel<Op> {
@@ -353,42 +358,21 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
     [[nodiscard]] Usize output_padding() const noexcept override { return m_output_padding; }
 
     void forward(const Input* const HWY_RESTRICT in, Output* const HWY_RESTRICT out) const noexcept override {
-        // CompressStore may write a full vector past the last index
-        alignas(HWY_ALIGNMENT) Packed nnz[chunks + packed_lanes];
-        Usize                         count = 0;
-
+        static_assert(packed_lanes <= 64, "one vector of chunks must fit a 64-bit mask");
         const Dpacked dp;
-        auto          index = hn::Iota(dp, 0);
-        const auto    step  = hn::Set(dp, static_cast<Packed>(packed_lanes));
-        for (Usize c = 0; c < chunks; c += packed_lanes) {
-            const auto values = hn::BitCast(dp, hn::Load(Din(), in + c * pack));
-            count += hn::CompressStore(index, hn::Ne(values, hn::Zero(dp)), dp, nnz + count);
-            index = hn::Add(index, step);
-        }
 
+        // indexed by compile time constants only, so the accumulators stay in registers
         DECLARE_REG_BANK(unroll * blocks, Vout)
         for (Usize r = 0; r < unroll * blocks; ++r) {
             *regs[r] = hn::Zero(Dout());
         }
 
-        const auto accumulate = [&](const Usize r0, const Packed chunk) HWY_ATTR {
-            Packed packed{0};
-            std::memcpy(&packed, in + chunk * pack, sizeof(Packed));
-            const auto broadcast = hn::BitCast(Din(), hn::Set(dp, packed));
-            const Weight* const w = m_weights_data.data() + chunk * blocks * weight_lanes;
-            for (Usize b = 0; b < blocks; ++b) {
-                *regs[r0 + b] = affine_dot<cfg.operation>(Dout(), broadcast, hn::Load(Dw(), w + b * weight_lanes), *regs[r0 + b]);
+        for (Usize c = 0; c < chunks; c += packed_lanes) {
+            const auto values = hn::BitCast(dp, hn::Load(Din(), in + c * pack));
+            uint64_t   bits   = hn::BitsFromMask(dp, hn::Ne(values, hn::Zero(dp)));
+            while (bits != 0) {
+                take_all(regs, in, c, bits, std::make_index_sequence<unroll>{});
             }
-        };
-
-        Usize i = 0;
-        for (; i + unroll <= count; i += unroll) {
-            for (Usize u = 0; u < unroll; ++u) {
-                accumulate(u * blocks, nnz[i + u]);
-            }
-        }
-        for (; i < count; ++i) {
-            accumulate(0, nnz[i]);
         }
 
         for (Usize b = 0; b < blocks; ++b) {
@@ -402,9 +386,41 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
     }
 
   private:
+    // the lowest remaining chunk of `bits` into accumulator set U; false once none is left
+    template <Usize U>
+    HWY_INLINE bool take(const std::span<Vout*, unroll * blocks> regs,
+                         const Input* const HWY_RESTRICT in,
+                         const Usize                     base,
+                         uint64_t&                       bits) const noexcept {
+        if (bits == 0) return false;
+        const Usize chunk = base + static_cast<Usize>(std::countr_zero(bits));
+        bits &= bits - 1;
+
+        Packed packed{0};
+        std::memcpy(&packed, in + chunk * pack, sizeof(Packed));
+        const auto          broadcast = hn::BitCast(Din(), hn::Set(Dpacked(), packed));
+        const Weight* const w         = m_weights_data.data() + chunk * blocks * weight_lanes;
+        for (Usize b = 0; b < blocks; ++b) {
+            *regs[U * blocks + b] =
+                affine_dot<cfg.operation>(Dout(), broadcast, hn::Load(Dw(), w + b * weight_lanes), *regs[U * blocks + b]);
+        }
+        return true;
+    }
+
+    template <Usize... U>
+    HWY_INLINE void take_all(const std::span<Vout*, unroll * blocks> regs,
+                             const Input* const HWY_RESTRICT in,
+                             const Usize                     base,
+                             uint64_t&                       bits,
+                             std::index_sequence<U...>) const noexcept {
+        (take<U>(regs, in, base, bits) && ...);
+    }
+
     hwy::AlignedVector<Weight> m_weights_data;
     hwy::AlignedVector<Bias>   m_biases_data;
 };
+
+#endif // !HWY_HAVE_SCALABLE
 
 #endif // HWY_TARGET != HWY_SCALAR
 
