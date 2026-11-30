@@ -66,7 +66,7 @@ void check_against_scalar(const KernelRegistry& registry) {
 TEST(SqrClippedRelu, ArchKernelsMatchScalar) {
     KernelRegistry registry{};
     register_sqr_relu_kernels(registry);
-    check_against_scalar<arch::v9::SqrRelu0>(registry);
+    check_against_scalar<arch::SqrRelu0>(registry);
 }
 
 TEST(SqrClippedRelu, EdgeShapesMatchScalar) {

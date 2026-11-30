@@ -20,7 +20,6 @@ namespace chepp::nnue {
 void register_relu_kernels(KernelRegistry& registry) noexcept {
     using S = ClippedReluSimdConfig;
     // First config is the default before tuning.
-    registry.register_kernels<arch::Relu0, S{4}, scalar_config, S{1}, S{2}, S{8}, S{16}>();
     registry.register_kernels<arch::Relu1, S{1}, scalar_config>();
     registry.register_kernels<arch::Relu2, S{1}, scalar_config>();
 }

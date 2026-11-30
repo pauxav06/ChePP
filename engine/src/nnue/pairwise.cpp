@@ -20,7 +20,7 @@ namespace chepp::nnue {
 void register_pairwise_kernels(KernelRegistry& registry) noexcept {
     using S = PairwiseSimdConfig;
     // First config is the default before tuning.
-    registry.register_kernels<arch::v9::Pairwise, S{2}, scalar_config, S{1}, S{4}, S{8}>();
+    registry.register_kernels<arch::Pairwise, S{2}, scalar_config, S{1}, S{4}, S{8}>();
 }
 
 } // namespace chepp::nnue

@@ -20,7 +20,7 @@ namespace chepp::nnue {
 void register_sqr_relu_kernels(KernelRegistry& registry) noexcept {
     using S = SqrClippedReluSimdConfig;
     // First config is the default before tuning.
-    registry.register_kernels<arch::v9::SqrRelu0, S{1}, scalar_config>();
+    registry.register_kernels<arch::SqrRelu0, S{1}, scalar_config>();
 }
 
 } // namespace chepp::nnue

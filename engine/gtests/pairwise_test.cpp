@@ -68,7 +68,7 @@ void check_against_scalar(const KernelRegistry& registry) {
 TEST(PairwiseMul, ArchKernelsMatchScalar) {
     KernelRegistry registry{};
     register_pairwise_kernels(registry);
-    check_against_scalar<arch::v9::Pairwise>(registry);
+    check_against_scalar<arch::Pairwise>(registry);
 }
 
 TEST(PairwiseMul, SmallShapeMatchesScalar) {

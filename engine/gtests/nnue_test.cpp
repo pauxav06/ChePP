@@ -30,7 +30,8 @@ struct NetworkTest : ::testing::Test {
         Kernels k{};
         k.accum = make(layers->accum);
         k.psqt  = make(layers->psqt);
-        k.relu0 = make(layers->relu0);
+        k.pairwise = make(layers->pairwise);
+        k.sqr0     = make(layers->sqr0);
         k.relu1 = make(layers->relu1);
         k.relu2 = make(layers->relu2);
         for (Usize b = 0; b < buckets; ++b) {

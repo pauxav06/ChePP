@@ -16,11 +16,13 @@ namespace chepp::nnue {
 
 using namespace arch;
 
+// in network file order; the activation layers have no bytes
 struct Layers {
     LayerPtr<Accum>                     accum;
     LayerPtr<Psqt>                      psqt;
-    LayerPtr<Relu0>                     relu0;
+    LayerPtr<Pairwise>                  pairwise;
     std::array<LayerPtr<Aff0>, buckets> aff0;
+    LayerPtr<SqrRelu0>                  sqr0;
     LayerPtr<Relu1>                     relu1;
     std::array<LayerPtr<Aff1>, buckets> aff1;
     LayerPtr<Relu2>                     relu2;
@@ -31,8 +33,9 @@ struct Layers {
 struct Kernels {
     KernelPtr<Accum>                     accum;
     KernelPtr<Psqt>                      psqt;
-    KernelPtr<Relu0>                     relu0;
+    KernelPtr<Pairwise>                  pairwise;
     std::array<KernelPtr<Aff0>, buckets> aff0;
+    KernelPtr<SqrRelu0>                  sqr0;
     KernelPtr<Relu1>                     relu1;
     std::array<KernelPtr<Aff1>, buckets> aff1;
     KernelPtr<Relu2>                     relu2;
@@ -70,6 +73,7 @@ class Network {
   private:
     struct Sizes {
         Usize accum{}, psqt{}, relu{}, aff{};
+        Usize scratch{}; // aligned offset in m_relu for an activation moved into place afterwards
     };
     [[nodiscard]] static Sizes compute_sizes(const Kernels& k) noexcept;
 

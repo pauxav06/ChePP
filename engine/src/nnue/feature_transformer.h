@@ -85,8 +85,9 @@ namespace chepp::nnue {
             }
             const PieceType pt        = type_of(piece);
             const int       piece_idx = pt == KING ? 0 : 1 + static_cast<int>(idx(pt)) * 2 + (color_of(piece) == view ? 0 : 1);
-            auto res{king_square_index(relative_king_square) + static_cast<int>(idx(relative_piece_square)) * 32 +
-                     piece_idx * 32 * 64};
+            // bucket major, as the trainer's factoriser needs: bucket * 704 + plane * 64 + square
+            auto res{king_square_index(relative_king_square) * 11 * 64 + piece_idx * 64 +
+                     static_cast<int>(idx(relative_piece_square))};
             assert(res >= 0 && res <= std::numeric_limits<FeatureT>::max());
             return static_cast<FeatureT>(res);
         }

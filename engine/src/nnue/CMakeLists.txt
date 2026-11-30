@@ -1,5 +1,7 @@
-set(NNUE_URL "https://github.com/pauxav06/chepp_NNUE/releases/download/v0.2.0/weights.net")
-set(NNUE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/weights.net")
+# Network release; the local file is named after the version so a new release is downloaded.
+set(NNUE_VERSION "v0.3.0-v9-tmp")
+set(NNUE_URL "https://github.com/pauxav06/chepp_NNUE/releases/download/${NNUE_VERSION}/weights.net")
+set(NNUE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/weights-${NNUE_VERSION}.net")
 
 if(NOT EXISTS "${NNUE_FILE}")
     message(STATUS "Downloading NNUE network...")

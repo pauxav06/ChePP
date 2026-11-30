@@ -67,7 +67,6 @@ void check_against_scalar(const KernelRegistry& registry) {
 TEST(ClippedRelu, ArchKernelsMatchScalar) {
     KernelRegistry registry{};
     register_relu_kernels(registry);
-    check_against_scalar<arch::Relu0>(registry);
     check_against_scalar<arch::Relu1>(registry);
     check_against_scalar<arch::Relu2>(registry);
 }
