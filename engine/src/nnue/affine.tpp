@@ -3,6 +3,8 @@
 
 #include "affine.h"
 
+#include <random>
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -58,6 +60,13 @@ struct BenchmarkDef<Op> {
     [[nodiscard]] static BenchmarkClosure make_closure(const Kernel<Op>& kernel) noexcept {
         SimdBuffer<Input> inputs(Op::input_size + kernel.input_padding());
         fill_random(inputs, Input{0});
+        if constexpr (std::is_same_v<Input, U8>) {
+            // inputs come from clipped activations: about half of the 4-byte chunks are zero
+            std::mt19937 rng{1234};
+            for (Usize c = 0; c * 4 < inputs.size(); ++c) {
+                if (rng() % 2 == 0) std::fill_n(inputs.data() + c * 4, std::min<Usize>(4, inputs.size() - c * 4), U8{0});
+            }
+        }
         SimdBuffer<Output> outputs(Op::output_size + kernel.output_padding());
         const Usize        repetitions = std::max(Usize{128000} / (Op::input_size * Op::output_size), Usize{1});
 

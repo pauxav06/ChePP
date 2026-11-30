@@ -21,6 +21,7 @@ void register_affine_kernels(KernelRegistry& registry) noexcept {
     using Op  = AffineOperation;
     using Col = AffineSimdColMaj;
     using Row = AffineSimdRowMaj;
+    using Sp  = AffineSimdSparse;
 
     // First config is the default before tuning.
     registry.register_kernels<arch::Aff0,
@@ -40,7 +41,13 @@ void register_affine_kernels(KernelRegistry& registry) noexcept {
                               Col{1, Op::MulPairwiseAdd},
                               Col{2, Op::MulPairwiseAdd},
                               Col{4, Op::MulPairwiseAdd},
-                              Col{8, Op::MulPairwiseAdd}>();
+                              Col{8, Op::MulPairwiseAdd},
+                              Sp{1, Op::SumOfMulQuadAdd},
+                              Sp{2, Op::SumOfMulQuadAdd},
+                              Sp{4, Op::SumOfMulQuadAdd},
+                              Sp{1, Op::MulPairwiseAdd},
+                              Sp{2, Op::MulPairwiseAdd},
+                              Sp{4, Op::MulPairwiseAdd}>();
 
     registry.register_kernels<arch::Aff1,
                               Col{2, Op::SumOfMulQuadAdd},

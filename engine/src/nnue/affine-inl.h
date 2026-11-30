@@ -295,6 +295,117 @@ struct KernelDef<Op, cfg> final : Kernel<Op> {
     Biases                     m_biases;
 };
 
+// Input read as 4-byte chunks; the indices of the non-zero chunks are gathered with CompressStore, then
+// each of them is broadcast against that chunk's weights for every output. Weights are chunk major so
+// a chunk's weights for all outputs are contiguous.
+template <IsU8I8Affine Op, AffineSimdSparse cfg>
+    requires(is_power_of_two(cfg.unroll) && cfg.unroll <= 8)
+struct KernelDef<Op, cfg> final : Kernel<Op> {
+    using Input  = Op::Input;
+    using Output = Op::Output;
+    using Weight = Op::Weight;
+    using Bias   = Op::Bias;
+
+    static constexpr Usize unroll{cfg.unroll};
+    static constexpr Usize pack{sizeof(Output) / sizeof(Input)};
+
+    using Dw      = hn::ScalableTag<Weight>;
+    using Din     = hn::ScalableTag<Input>;
+    using Dpacked = hn::RepartitionToWideX2<Din>;
+    using Dout    = hn::ScalableTag<Output>;
+    using Vout    = hn::VFromD<Dout>;
+    using Packed  = hn::TFromD<Dpacked>;
+
+    HWY_STATIC_CONSTEXPR Usize output_lanes{hn::Lanes(Dout())};
+    HWY_STATIC_CONSTEXPR Usize weight_lanes{hn::Lanes(Dw())};
+    HWY_STATIC_CONSTEXPR Usize packed_lanes{hn::Lanes(Dpacked())};
+    HWY_STATIC_CONSTEXPR Usize padded_input_size{pad_up(Op::input_size, pack * packed_lanes)};
+    HWY_STATIC_CONSTEXPR Usize m_input_padding{padded_input_size - Op::input_size};
+    HWY_STATIC_CONSTEXPR Usize chunks{padded_input_size / pack};
+    HWY_STATIC_CONSTEXPR Usize padded_output_size{pad_up(Op::output_size, output_lanes)};
+    HWY_STATIC_CONSTEXPR Usize m_output_padding{padded_output_size - Op::output_size};
+    HWY_STATIC_CONSTEXPR Usize blocks{padded_output_size / output_lanes};
+
+    explicit KernelDef(const Layer<Op>& l) noexcept
+        : m_weights_data(chunks * blocks * weight_lanes), m_biases_data(padded_output_size) {
+        // [chunk][block][output lane][byte of the chunk]
+        const auto w = l.weights();
+        for (Usize o = 0; o < Op::output_size; ++o) {
+            for (Usize i = 0; i < Op::input_size; ++i) {
+                const Usize chunk = i / pack;
+                const Usize block = o / output_lanes;
+                m_weights_data[(chunk * blocks + block) * weight_lanes + (o % output_lanes) * pack + i % pack] =
+                    w[o * Op::input_size + i];
+            }
+        }
+        std::copy_n(l.biases().begin(), Op::output_size, m_biases_data.begin());
+        advise_hugepages(m_weights_data.data(), m_weights_data.size() * sizeof(Weight));
+    }
+
+    [[nodiscard]] std::string name() const noexcept override {
+        return fmt::format("simd-sparse,target={},unroll={},operation={}",
+                           hwy::TargetName(HWY_TARGET),
+                           unroll,
+                           cfg.operation == AffineOperation::SumOfMulQuadAdd ? "SumOfMulQuad" : "MulPairwise");
+    }
+
+    [[nodiscard]] Usize input_padding() const noexcept override { return m_input_padding; }
+    [[nodiscard]] Usize output_padding() const noexcept override { return m_output_padding; }
+
+    void forward(const Input* const HWY_RESTRICT in, Output* const HWY_RESTRICT out) const noexcept override {
+        // CompressStore may write a full vector past the last index
+        alignas(HWY_ALIGNMENT) Packed nnz[chunks + packed_lanes];
+        Usize                         count = 0;
+
+        const Dpacked dp;
+        auto          index = hn::Iota(dp, 0);
+        const auto    step  = hn::Set(dp, static_cast<Packed>(packed_lanes));
+        for (Usize c = 0; c < chunks; c += packed_lanes) {
+            const auto values = hn::BitCast(dp, hn::Load(Din(), in + c * pack));
+            count += hn::CompressStore(index, hn::Ne(values, hn::Zero(dp)), dp, nnz + count);
+            index = hn::Add(index, step);
+        }
+
+        DECLARE_REG_BANK(unroll * blocks, Vout)
+        for (Usize r = 0; r < unroll * blocks; ++r) {
+            *regs[r] = hn::Zero(Dout());
+        }
+
+        const auto accumulate = [&](const Usize r0, const Packed chunk) HWY_ATTR {
+            Packed packed{0};
+            std::memcpy(&packed, in + chunk * pack, sizeof(Packed));
+            const auto broadcast = hn::BitCast(Din(), hn::Set(dp, packed));
+            const Weight* const w = m_weights_data.data() + chunk * blocks * weight_lanes;
+            for (Usize b = 0; b < blocks; ++b) {
+                *regs[r0 + b] = affine_dot<cfg.operation>(Dout(), broadcast, hn::Load(Dw(), w + b * weight_lanes), *regs[r0 + b]);
+            }
+        };
+
+        Usize i = 0;
+        for (; i + unroll <= count; i += unroll) {
+            for (Usize u = 0; u < unroll; ++u) {
+                accumulate(u * blocks, nnz[i + u]);
+            }
+        }
+        for (; i < count; ++i) {
+            accumulate(0, nnz[i]);
+        }
+
+        for (Usize b = 0; b < blocks; ++b) {
+            for (Usize u = 1; u < unroll; ++u) {
+                *regs[b] = hn::Add(*regs[b], *regs[u * blocks + b]);
+            }
+            hn::Store(hn::Add(*regs[b], hn::Load(Dout(), m_biases_data.data() + b * output_lanes)),
+                      Dout(),
+                      out + b * output_lanes);
+        }
+    }
+
+  private:
+    hwy::AlignedVector<Weight> m_weights_data;
+    hwy::AlignedVector<Bias>   m_biases_data;
+};
+
 #endif // HWY_TARGET != HWY_SCALAR
 
 } // namespace chepp::nnue::layers::HWY_NAMESPACE

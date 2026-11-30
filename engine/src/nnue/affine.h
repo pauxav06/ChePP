@@ -79,7 +79,23 @@ struct AffineSimdRowMaj {
     constexpr bool operator==(const AffineSimdRowMaj&) const noexcept = default;
 };
 
+// Only the non-zero 4-byte input chunks are multiplied; meant for the mostly zero outputs of
+// clipped activations.
+struct AffineSimdSparse {
+    Usize           unroll{};
+    AffineOperation operation{};
+
+    constexpr bool operator==(const AffineSimdSparse&) const noexcept = default;
+};
+
 } // namespace chepp::nnue::layers
+
+template <>
+struct std::hash<chepp::nnue::layers::AffineSimdSparse> {
+    std::size_t operator()(const chepp::nnue::layers::AffineSimdSparse& cfg) const noexcept {
+        return cfg.unroll * 2 + static_cast<std::size_t>(cfg.operation);
+    }
+};
 
 template <>
 struct std::hash<chepp::nnue::layers::AffineSimdColMaj> {
