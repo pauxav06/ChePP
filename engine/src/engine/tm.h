@@ -173,8 +173,13 @@ class TimeManager {
         const int moves_to_go = m_constraints.moves_to_go > 0 ? m_constraints.moves_to_go : m_params.moves_to_go;
         const int usable      = std::max(m_params.min_time, time_left - std::min(margin, time_left / 4));
 
-        const int soft = std::min(usable / moves_to_go + inc * m_params.inc_pct / 100, usable);
-        const int hard = std::min({soft * m_params.hard_mult, usable * m_params.hard_max_pct / 100, usable});
+        // share of the clock one move may take: more when few moves remain before the next control
+        const int max_pct = m_constraints.moves_to_go > 0
+                                ? std::min(90, m_params.hard_max_pct + 50 / m_constraints.moves_to_go)
+                                : m_params.hard_max_pct;
+        const int cap  = std::max(m_params.min_time, usable * max_pct / 100);
+        const int soft = std::min(usable / moves_to_go + inc * m_params.inc_pct / 100, cap);
+        const int hard = std::min(soft * m_params.hard_mult, cap);
 
         m_soft_ms = std::clamp(soft, m_params.min_time, m_params.max_time);
         m_hard_ms = std::clamp(std::max(hard, *m_soft_ms), m_params.min_time, m_params.max_time);
