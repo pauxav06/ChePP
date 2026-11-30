@@ -170,6 +170,10 @@ namespace chepp {
         if (depth <= 0) return QSearch(alpha, beta);
 
         ss().pv_len = 0;
+        // killers are shared between siblings; the grandchildren start a new set of siblings
+        if (SearchStack::Node* grandchild = m_search_stack.below(2); grandchild != nullptr) {
+            grandchild->killer1 = grandchild->killer2 = Move::none();
+        }
 
         if (m_thread_id == 0 && (m_statistics.nodes & 1023) == 0) {
             m_tm->update_time();
