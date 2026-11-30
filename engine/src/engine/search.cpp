@@ -272,53 +272,11 @@ namespace chepp {
             if (cutnode && ss().static_eval > (beta - sp.nmp_improving_margin * as_int(improving)) &&
                 pos->occupancy(pos->side_to_move(), KNIGHT, BISHOP, ROOK, QUEEN).any() && depth >= sp.nmp_depth &&
                 (!tt_hit.has_value() || tt_hit->bound == TT::LOWER || eval >= beta)) {
-                assert(pos->move().is_ok());
-
-                int reduction = sp.nmp_base_reduction + depth / sp.nmp_depth_div + std::clamp((eval - beta) / sp.nmp_eval_div, 0, 3);
-
-                do_move(Move::null());
-                int score = -negamax(depth - reduction, -beta, -beta + 1, !cutnode);
-                undo_move();
-
-                if (m_tm.should_stop()) {
-                    return 0;
-                }
-
-                if (score >= beta && score < MATE_IN_MAX_PLY) {
-                    return score;
-                }
+                if (const auto score = null_move(depth, beta, eval, cutnode); score.has_value()) return *score;
             }
 
-            int rbeta = std::min(beta + sp.probcut_margin, MATE - MAX_PLY - 1);
-            if (depth >= sp.probcut_depth && abs(beta) < MATE_IN_MAX_PLY && (!tt_hit.has_value() || eval >= rbeta || tt_hit->depth < depth - 3)) {
-                MoveSelector move_selector{
-                    MoveSelector::Stage::ProbCut, ss(), m_search_stack.histories(), m_parameters.scoring_parameters, true, tt_move};
-
-                int score = 0;
-
-                while (const auto pick = move_selector.next()) {
-                    const auto [m, s] = *pick;
-                    if (s < move_selector.params().good_capture) continue;
-
-                    do_move(m);
-                    score = -qsearch(-rbeta, -rbeta + 1);
-
-                    if (score >= rbeta) {
-                        score = -negamax(depth - sp.probcut_reduction, -rbeta, -rbeta + 1, !cutnode);
-                    }
-
-                    undo_move();
-
-                    if (score >= rbeta) {
-                        m_tt.store(ss().position->hash(),
-                                    static_cast<uint16_t>(depth - sp.probcut_reduction + 1),
-                                    static_cast<int16_t>(TT::store_score(score, ply())),
-                                    TT::LOWER,
-                                    m,
-                                    static_cast<int16_t>(ss().raw_eval));
-                        return score;
-                    }
-                }
+            if (depth >= sp.probcut_depth && abs(beta) < MATE_IN_MAX_PLY) {
+                if (const auto score = probcut(depth, beta, eval, cutnode, tt_hit, tt_move); score.has_value()) return *score;
             }
         }
 
@@ -519,6 +477,61 @@ namespace chepp {
         }
 
         return best_score;
+    }
+
+    // Null move pruning: when passing still keeps the score above beta, the node fails high.
+    std::optional<int>
+    SearchThread::null_move(const int depth, const int beta, const int eval, const bool cutnode) {
+        const Parameters& sp = m_parameters;
+        assert(ss().position->move().is_ok());
+        const int reduction =
+            sp.nmp_base_reduction + depth / sp.nmp_depth_div + std::clamp((eval - beta) / sp.nmp_eval_div, 0, 3);
+
+        do_move(Move::null());
+        const int score = -negamax(depth - reduction, -beta, -beta + 1, !cutnode);
+        undo_move();
+
+        if (m_tm.should_stop()) return 0;
+        if (score >= beta && score < MATE_IN_MAX_PLY) return score;
+        return std::nullopt;
+    }
+
+    // ProbCut: a good capture that a reduced search keeps above beta + margin makes the node fail high.
+    std::optional<int>
+    SearchThread::probcut(const int                       depth,
+                          const int                       beta,
+                          const int                       eval,
+                          const bool                      cutnode,
+                          const std::optional<TT::Entry>& tt_hit,
+                          const Move                      tt_move) {
+        const Parameters& sp    = m_parameters;
+        const int         rbeta = std::min(beta + sp.probcut_margin, MATE - MAX_PLY - 1);
+        if (tt_hit.has_value() && eval < rbeta && tt_hit->depth >= depth - 3) return std::nullopt;
+
+        MoveSelector selector{MoveSelector::Stage::ProbCut, ss(), m_search_stack.histories(), sp.scoring_parameters, true, tt_move};
+        while (const auto pick = selector.next()) {
+            const auto [m, s] = *pick;
+            if (s < selector.params().good_capture) continue;
+
+            do_move(m);
+            int score = -qsearch(-rbeta, -rbeta + 1);
+            if (score >= rbeta) {
+                score = -negamax(depth - sp.probcut_reduction, -rbeta, -rbeta + 1, !cutnode);
+            }
+            undo_move();
+
+            if (m_tm.should_stop()) return 0;
+            if (score >= rbeta) {
+                m_tt.store(ss().position->hash(),
+                           static_cast<uint16_t>(depth - sp.probcut_reduction + 1),
+                           static_cast<int16_t>(TT::store_score(score, ply())),
+                           TT::LOWER,
+                           m,
+                           static_cast<int16_t>(ss().raw_eval));
+                return score;
+            }
+        }
+        return std::nullopt;
     }
 
     // The move that raised alpha gets a bonus, the moves of its kind tried before it a malus.

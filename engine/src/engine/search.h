@@ -329,6 +329,10 @@ namespace chepp {
         qsearch(int alpha, int beta);
         void
         update_histories(Move best, int depth, const MoveList& quiets, const MoveList& tacticals);
+        std::optional<int>
+        null_move(int depth, int beta, int eval, bool cutnode);
+        std::optional<int>
+        probcut(int depth, int beta, int eval, bool cutnode, const std::optional<TT::Entry>& tt_hit, Move tt_move);
     };
 
     // Runs searches: owns the search threads, the clock and what each thread keeps between
