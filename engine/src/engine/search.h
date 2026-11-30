@@ -895,6 +895,7 @@ namespace chepp {
             while (m_histories.size() < m_nb_threads) {
                 m_histories.emplace_back(std::make_unique<Histories>());
             }
+            for (const auto& h : m_histories) h->clear_move_ordering();
             for (size_t i = 0; i < m_nb_threads; i++) {
                 threads.emplace_back(
                     std::make_unique<SearchThread>(params, i, &m_tm, tt, *m_histories[i], pos, network.get()));

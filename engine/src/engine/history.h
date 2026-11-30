@@ -158,7 +158,8 @@ namespace chepp {
         std::array<std::array<std::array<int16_t, SIZE>, N_COLORS>, N_COLORS> m_non_pawn{};
     };
 
-    // Everything a search thread learns that is kept from one search to the next.
+    // What a search thread learns. Correction history is kept from one search to the next, the
+    // move ordering histories start empty for each search.
     struct Histories {
         History             quiet{};
         CaptureHistory      capture{};
@@ -167,6 +168,12 @@ namespace chepp {
 
         void
         clear() {
+            clear_move_ordering();
+            correction.clear();
+        }
+
+        void
+        clear_move_ordering() {
             for (auto& row : quiet.m_hist) row.fill(HistoryBonus{});
             for (auto& rows : capture.m_hist) {
                 for (auto& row : rows) row.fill(HistoryBonus{});
@@ -176,7 +183,6 @@ namespace chepp {
                     for (auto& row : h.m_hist) row.fill(HistoryBonus{});
                 }
             }
-            correction.clear();
         }
     };
 
