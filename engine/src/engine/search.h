@@ -74,6 +74,7 @@ namespace chepp {
             int lmr_history_div{4000};
             int lmr_deeper_base{70};
             int lmr_deeper_mult{12};
+            int lmr_cutnode{1};
 
             int hist_bonus_mult{300};
             int hist_bonus_base{250};
@@ -132,6 +133,7 @@ namespace chepp {
             f("LmrHistoryDiv", p.lmr_history_div, 1000, 16000);
             f("LmrDeeperBase", p.lmr_deeper_base, 0, 200);
             f("LmrDeeperMult", p.lmr_deeper_mult, 0, 50);
+            f("LmrCutnode", p.lmr_cutnode, 0, 3);
             f("HistBonusMult", p.hist_bonus_mult, 50, 1000);
             f("HistBonusBase", p.hist_bonus_base, 0, 1000);
             f("HistBonusMax", p.hist_bonus_max, 500, 8000);
@@ -723,6 +725,7 @@ namespace chepp {
                     m_cache.lmr.at(as_int<Usize>(is_quiet)).at(std::min(depth, MAX_PLY - 1)).at(std::min(move_count, MAX_MOVES - 1));
 
                 reduction += as_int(!improving);
+                reduction += sp.lmr_cutnode * as_int(cutnode);
                 reduction -= as_int(is_pv);
                 reduction -= as_int(ss().position->in_check(ss().position->side_to_move()));
                 reduction += as_int(is_quiet);
