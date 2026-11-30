@@ -988,6 +988,19 @@ namespace chepp {
             workers.clear();
             m_tt->new_generation();
 
+            // a timed search of a tablebase position plays the move the DTZ tables give
+            if (m_tm.has_time_limit()) {
+                if (const auto tb = probe_root(m_root); tb.has_value()) {
+                    const int score = tb->wdl == TbWdl::Win ? WIN_TB : tb->wdl == TbWdl::Loss ? LOSS_TB : 0;
+                    fmt::println(stdout, "info depth 1 score cp {} nodes 0 tbhits 1 pv {}", score, uci::text(tb->move));
+                    threads.clear();
+                    cb();
+                    fmt::println(stdout, "bestmove {}", uci::text(tb->move));
+                    std::fflush(stdout);
+                    return {0, 0};
+                }
+            }
+
 
             for (const auto& thread : threads) {
                 auto t = thread.get();

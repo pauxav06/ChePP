@@ -1,6 +1,8 @@
 #ifndef TB_H
 #define TB_H
 
+#include "types.h"
+
 #include <optional>
 #include <string_view>
 
@@ -19,8 +21,15 @@ namespace chepp {
     // halfmove clock (Syzygy WDL tables assume the clock was just reset).
     [[nodiscard]] std::optional<TbWdl> probe_wdl(const Position& pos);
 
-    // Raw fathom root probe result.
-    [[nodiscard]] unsigned probe_dtz(const Position& pos);
+    struct TbRootMove {
+        Move     move;
+        TbWdl    wdl;
+        unsigned dtz;
+    };
+
+    // The move that keeps the best result and converts it fastest under the 50-move rule (DTZ
+    // tables), or nullopt if the position is not covered.
+    [[nodiscard]] std::optional<TbRootMove> probe_root(const Position& pos);
 } // namespace chepp
 
 #endif // TB_H

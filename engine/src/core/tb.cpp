@@ -1,4 +1,5 @@
 #include "format.h"
+#include "movegen.h"
 #include "position.h"
 
 #include <filesystem>
@@ -69,27 +70,51 @@ namespace chepp {
 #endif
     }
 
-    unsigned
-    probe_dtz(const Position& pos) {
+    std::optional<TbRootMove>
+    probe_root(const Position& pos) {
 #if CHEPP_USE_TB
+        if (TB_LARGEST == 0 || pos.castling_rights().has_any() ||
+            static_cast<unsigned>(pos.occupancy().popcount()) > TB_LARGEST) {
+            return std::nullopt;
+        }
         const unsigned ep_sq = pos.ep_square() == NO_SQUARE ? 0 : static_cast<unsigned>(idx(pos.ep_square()));
-        return tb_probe_root(pos.occupancy(WHITE).value(),
-                             pos.occupancy(BLACK).value(),
-                             pos.occupancy(KING).value(),
-                             pos.occupancy(QUEEN).value(),
-                             pos.occupancy(ROOK).value(),
-                             pos.occupancy(BISHOP).value(),
-                             pos.occupancy(KNIGHT).value(),
-                             pos.occupancy(PAWN).value(),
-                             pos.halfmove_clock(),
-                             pos.castling_rights().mask(),
-                             ep_sq,
-                             pos.side_to_move() == WHITE,
-                             nullptr);
+        const unsigned res   = tb_probe_root(pos.occupancy(WHITE).value(),
+                                           pos.occupancy(BLACK).value(),
+                                           pos.occupancy(KING).value(),
+                                           pos.occupancy(QUEEN).value(),
+                                           pos.occupancy(ROOK).value(),
+                                           pos.occupancy(BISHOP).value(),
+                                           pos.occupancy(KNIGHT).value(),
+                                           pos.occupancy(PAWN).value(),
+                                           pos.halfmove_clock(),
+                                           pos.castling_rights().mask(),
+                                           ep_sq,
+                                           pos.side_to_move() == WHITE,
+                                           nullptr);
+        if (res == TB_RESULT_FAILED || res == TB_RESULT_CHECKMATE || res == TB_RESULT_STALEMATE) {
+            return std::nullopt;
+        }
+
+        const auto from = to_enum<Square>(TB_GET_FROM(res));
+        const auto to   = to_enum<Square>(TB_GET_TO(res));
+        PieceType  promo = NO_PIECE_TYPE;
+        switch (TB_GET_PROMOTES(res)) {
+            case TB_PROMOTES_QUEEN: promo = QUEEN; break;
+            case TB_PROMOTES_ROOK: promo = ROOK; break;
+            case TB_PROMOTES_BISHOP: promo = BISHOP; break;
+            case TB_PROMOTES_KNIGHT: promo = KNIGHT; break;
+            default: break;
+        }
+        for (const Move m : legal_moves(pos)) {
+            if (m.from_sq() != from || m.to_sq() != to) continue;
+            if ((m.type_of() == PROMOTION) != (promo != NO_PIECE_TYPE)) continue;
+            if (m.type_of() == PROMOTION && m.promotion_type() != promo) continue;
+            return TbRootMove{m, static_cast<TbWdl>(TB_GET_WDL(res)), TB_GET_DTZ(res)};
+        }
+        return std::nullopt;
 #else
         (void)pos;
-        fmt::println(stderr, "Tablebases are not enabled in this build");
-        std::abort();
+        return std::nullopt;
 #endif
     }
 } // namespace chepp

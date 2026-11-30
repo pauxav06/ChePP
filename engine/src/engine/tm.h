@@ -56,6 +56,11 @@ class TimeManager {
         m_stop.store(true, std::memory_order_relaxed);
     }
 
+    [[nodiscard]] bool
+    has_time_limit() const {
+        return m_hard_ms.has_value();
+    }
+
     [[nodiscard]] int
     depth_limit() const {
         return m_constraints.depth;
