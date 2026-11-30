@@ -10,8 +10,8 @@
 
 
 namespace chepp {
-    // Clusters of three 10-byte entries, 32 bytes each. An entry is identified by 16 bits of the
-    // hash; the cluster index comes from the high bits of hash * cluster count.
+    // Clusters of five 12-byte entries, one cache line each. An entry is identified by the low 32
+    // bits of the hash; the cluster index comes from the high bits of hash * cluster count.
     struct TT {
         enum class Bound : uint8_t {
             EXACT,
@@ -48,7 +48,7 @@ namespace chepp {
 
         [[nodiscard]] std::optional<Entry>
         probe(const zobrist::Hash hash) const {
-            const uint16_t key = key_of(hash);
+            const uint32_t key = key_of(hash);
             for (const Slot& slot : cluster(hash).slots) {
                 if (slot.key == key && slot.depth != 0) {
                     return Entry{slot.depth - 1, slot.score, slot.move, slot.bound(), slot.static_eval};
@@ -64,7 +64,7 @@ namespace chepp {
               Bound               bound,
               const Move          move,
               int16_t             static_eval) {
-            const uint16_t key     = key_of(hash);
+            const uint32_t key     = key_of(hash);
             const auto     stored  = static_cast<uint8_t>(std::min<int>(depth, 254) + 1);
             Cluster&       c       = cluster(hash);
             Slot*          target  = &c.slots[0];
@@ -134,11 +134,11 @@ namespace chepp {
         }
 
       private:
-        static constexpr int     CLUSTER_SIZE    = 3;
+        static constexpr int     CLUSTER_SIZE    = 5;
         static constexpr uint8_t GENERATION_MASK = 0x3F;
 
         struct Slot {
-            uint16_t key{0};
+            uint32_t key{0};
             Move     move{Move::none()};
             int16_t  score{0};
             int16_t  static_eval{0};
@@ -154,21 +154,21 @@ namespace chepp {
                 return static_cast<uint8_t>(gen_bound >> 2);
             }
         };
-        static_assert(sizeof(Slot) == 10);
+        static_assert(sizeof(Slot) == 12);
 
-        struct alignas(32) Cluster {
+        struct alignas(64) Cluster {
             std::array<Slot, CLUSTER_SIZE> slots{};
         };
-        static_assert(sizeof(Cluster) == 32);
+        static_assert(sizeof(Cluster) == 64);
 
         [[nodiscard]] static uint8_t
         pack(const uint8_t generation, const Bound bound) {
             return static_cast<uint8_t>((generation << 2) | static_cast<uint8_t>(bound));
         }
 
-        [[nodiscard]] static uint16_t
+        [[nodiscard]] static uint32_t
         key_of(const zobrist::Hash hash) {
-            return static_cast<uint16_t>(hash);
+            return static_cast<uint32_t>(hash);
         }
 
         // the slot with the lowest worth is replaced: shallow entries from old searches first
