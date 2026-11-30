@@ -753,6 +753,17 @@ namespace chepp {
             }
         }
 
+        // a timed search with a single legal move has nothing to decide
+        if (m_tm.has_time_limit() && !m_tm.holding()) {
+            if (const auto legal = legal_moves(m_root); legal.size() == 1) {
+                fmt::println(stdout, "info depth 0 string only move");
+                fmt::println(stdout, "bestmove {}", uci::text(legal.front()));
+                std::fflush(stdout);
+                m_threads.clear();
+                return 0;
+            }
+        }
+
         {
             std::vector<std::jthread> workers;
             workers.reserve(m_threads.size());

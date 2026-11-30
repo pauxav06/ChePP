@@ -110,6 +110,12 @@ namespace chepp {
         EXPECT_EQ(bestmove(out), "e7e5");
     }
 
+    TEST(Uci, OnlyMoveIsPlayedWithoutSearching) {
+        const auto out = run("position fen 7k/8/8/8/8/8/1q6/K7 w - - 0 1\ngo wtime 60000 btime 60000\n");
+        EXPECT_EQ(bestmove(out), "a1b2");
+        EXPECT_TRUE(lines_starting(out, "info depth 1 ").empty()) << out;
+    }
+
     TEST(Uci, BenchIsDeterministic) {
         // the last line is "<nodes> nodes <nps> nps"
         const auto nodes = [](const std::string& out) {
