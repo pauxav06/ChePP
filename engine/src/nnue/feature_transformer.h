@@ -17,15 +17,6 @@ namespace chepp::nnue {
             return prev.ksq(view) != cur.ksq(view);
         }
 
-        static RetT
-        get_refresh_features(const Position& pos, const Color side) {
-            RetT res{};
-            for (const Square sq : pos.occupancy()) {
-                res.push_back(get_index(side, pos.ksq(side), sq, pos.piece_at(sq)));
-            }
-            return res;
-        }
-
         static std::pair<RetT, RetT>
         get_incremental_features(const Position& prev, const Position& cur, const Color side) {
             std::pair<RetT, RetT> res{};
@@ -35,6 +26,39 @@ namespace chepp::nnue {
                         res.second.push_back(get_index(side, prev.ksq(side), sq, prev.piece_at(sq)));
                     } else {
                         res.first.push_back(get_index(side, cur.ksq(side), sq, cur.piece_at(sq)));
+                    }
+                }
+            }
+            return res;
+        }
+
+        // one bitboard per piece (color, type), the board state a refresh cache entry was built from
+        using PieceBoards = std::array<Bitboard, N_PIECES>;
+
+        static PieceBoards
+        piece_boards(const Position& pos) {
+            PieceBoards res{};
+            for (const Color color : COLORS) {
+                for (const PieceType pt : PIECE_TYPES) {
+                    res[idx(make_piece(color, pt))] = pos.occupancy(color, pt);
+                }
+            }
+            return res;
+        }
+
+        // Features to add and remove to go from `cached` to `pos`, both seen from `side` with the
+        // king of `side` on the same square.
+        static std::pair<RetT, RetT>
+        get_cache_diff(const PieceBoards& cached, const PieceBoards& current, const Square ksq, const Color side) {
+            std::pair<RetT, RetT> res{};
+            for (const Color color : COLORS) {
+                for (const PieceType pt : PIECE_TYPES) {
+                    const Piece piece = make_piece(color, pt);
+                    for (const Square sq : current[idx(piece)] & ~cached[idx(piece)]) {
+                        res.first.push_back(get_index(side, ksq, sq, piece));
+                    }
+                    for (const Square sq : cached[idx(piece)] & ~current[idx(piece)]) {
+                        res.second.push_back(get_index(side, ksq, sq, piece));
                     }
                 }
             }

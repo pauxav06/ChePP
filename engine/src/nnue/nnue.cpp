@@ -182,9 +182,26 @@ Network::Sizes Network::compute_sizes(const Kernels& k) noexcept {
 Network::Network(Kernels kernels) noexcept
     : m_kernels(std::move(kernels)), m_sizes(compute_sizes(m_kernels)),
       m_accum_stack(stack_size * 2 * m_sizes.accum), m_psqt_stack(stack_size * 2 * m_sizes.psqt),
-      m_relu(m_sizes.relu), m_aff(m_sizes.aff) {
+      m_relu(m_sizes.relu), m_aff(m_sizes.aff), m_cache_accum(N_COLORS * N_SQUARES * m_sizes.accum),
+      m_cache_psqt(N_COLORS * N_SQUARES * m_sizes.psqt) {
     static_assert(Relu0::size % 256 == 0);
     m_buckets.reserve(stack_size);
+    // every entry starts as the empty board: the biases
+    const FT::FeatureT none = 0;
+    for (const Color side : COLORS) {
+        for (const Square ksq : SQUARES) {
+            m_kernels.accum->forward(&none, 0, cached_accum(side, ksq));
+            m_kernels.psqt->forward(&none, 0, cached_psqt(side, ksq));
+        }
+    }
+}
+
+I16* Network::cached_accum(const Color side, const Square ksq) noexcept {
+    return m_cache_accum.data() + (idx(side) * N_SQUARES + idx(ksq)) * m_sizes.accum;
+}
+
+I32* Network::cached_psqt(const Color side, const Square ksq) noexcept {
+    return m_cache_psqt.data() + (idx(side) * N_SQUARES + idx(ksq)) * m_sizes.psqt;
 }
 
 I16* Network::accum(const Usize ply, const Color side) noexcept {
@@ -254,9 +271,20 @@ std::pair<I32, I32> Network::forward_bucket(const Color side, const Usize b) noe
 }
 
 void Network::refresh(const Position& pos, const Color side) noexcept {
-    const auto features = FT::get_refresh_features(pos, side);
-    m_kernels.accum->forward(features.data(), features.size(), accum(m_top, side));
-    m_kernels.psqt->forward(features.data(), features.size(), psqt(m_top, side));
+    const Square ksq            = pos.ksq(side);
+    const auto   boards         = FT::piece_boards(pos);
+    auto&        cached         = m_cache_boards[idx(side)][idx(ksq)];
+    const auto [added, removed] = FT::get_cache_diff(cached, boards, ksq, side);
+
+    I16* const cache_accum = cached_accum(side, ksq);
+    I32* const cache_psqt  = cached_psqt(side, ksq);
+    m_kernels.accum->forward_incremental(
+        cache_accum, added.data(), added.size(), removed.data(), removed.size(), accum(m_top, side));
+    m_kernels.psqt->forward_incremental(
+        cache_psqt, added.data(), added.size(), removed.data(), removed.size(), psqt(m_top, side));
+    std::copy_n(accum(m_top, side), m_sizes.accum, cache_accum);
+    std::copy_n(psqt(m_top, side), m_sizes.psqt, cache_psqt);
+    cached = boards;
 }
 
 void Network::update(const Position& prev, const Position& next, const Color side) noexcept {

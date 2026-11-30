@@ -79,6 +79,8 @@ class Network {
 
     [[nodiscard]] I16* accum(Usize ply, Color side) noexcept;
     [[nodiscard]] I32* psqt(Usize ply, Color side) noexcept;
+    [[nodiscard]] I16* cached_accum(Color side, Square ksq) noexcept;
+    [[nodiscard]] I32* cached_psqt(Color side, Square ksq) noexcept;
 
     static constexpr Usize stack_size = MAX_PLY + 2;
 
@@ -90,6 +92,12 @@ class Network {
     SimdBuffer<I32>    m_psqt_stack;  // [ply][side][m_sizes.psqt]
     SimdBuffer<U8>     m_relu;
     SimdBuffer<I32>    m_aff;
+
+    // Refresh cache: per perspective and king square, an accumulator and the board it was built
+    // from. A refresh only applies the difference to the current board.
+    SimdBuffer<I16>                                                       m_cache_accum; // [side][ksq][accum]
+    SimdBuffer<I32>                                                       m_cache_psqt;  // [side][ksq][psqt]
+    std::array<std::array<FeatureTransformer::PieceBoards, N_SQUARES>, N_COLORS> m_cache_boards{};
 };
 
 } // namespace chepp::nnue

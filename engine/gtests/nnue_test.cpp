@@ -99,6 +99,29 @@ TEST_F(NetworkTest, IncrementalUpdatesMatchRefresh) {
     }
 }
 
+// The refresh cache must give exactly what a network that never saw another position gives.
+TEST_F(NetworkTest, RefreshCacheMatchesColdNetwork) {
+    for (const unsigned seed : {1u, 2u, 3u}) {
+        for (const auto* fen : {start_fen, kiwipete}) {
+            const auto positions = playout(fen, 200, seed);
+            Network    reused{make_default_kernels(*registry, *layers)};
+            for (Usize i = 0; i < positions.size(); ++i) {
+                if (i % 7 == 0) {
+                    reused.init(positions[i]); // refreshes through the cache
+                } else {
+                    reused.update(positions[i - 1], positions[i]); // refreshes on king moves
+                }
+                if (i % 4 != 0) continue; // a cold network is expensive to build
+                Network cold{make_default_kernels(*registry, *layers)};
+                cold.init(positions[i]);
+                for (const Color side : COLORS) {
+                    ASSERT_EQ(reused.forward(side), cold.forward(side)) << "seed " << seed << " ply " << i;
+                }
+            }
+        }
+    }
+}
+
 TEST_F(NetworkTest, DefaultKernelsMatchScalarKernels) {
     const auto positions = playout(kiwipete, 40, 11);
     Network    simd{make_default_kernels(*registry, *layers)};
