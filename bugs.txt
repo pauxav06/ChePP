@@ -1,19 +1,27 @@
 position fen 8/4Q3/2p5/2k2p2/p3p3/1bq3PP/rr4N1/5B1K b - - 17 57 moves c5b6 e7d8 b6c5 d8e7 c5d5
 gets stuck in infinite tt probe zero when in fact losing
+[2026-11-30] not a bug: real perpetual check, Stockfish also gives 0.00 with c5b6.
 
 position fen 2q3k1/8/4NppP/p2PP3/P2Q4/6P1/2p3K1/2r5 w - - 0 61
 blunders the advantage, sees an inexistent mate because of qsearch, without qsearch still blunders the advantage
+[2026-11-30] now plays e5f6 like Stockfish, but scores 0.00 vs Stockfish +5.68: the win (Qg1-f2 keeping the queens) is found only when searched directly from deeper in the line. Search depth, open.
 
 2r3k1/1pqnbp2/p1rp1np1/P2Np1Bp/4P2P/1N1R1PP1/1PPRQ1K1/8 b - - 23 39 finds f6d5 instead of c7d8
+[2026-11-30] fixed: plays c7d8.
 
 position fen 6k1/ppp2p2/2p5/4Pqbb/2P4p/1P2Q2P/P4BPK/4N3 w - - 0 33
 tricky position right move is e3d4
+[2026-11-30] fixed: plays e3d4 (same as Stockfish).
 
 https://lichess.org/aRGoYgmz/black
 did not find the draw at move 42
+[2026-11-30] not rechecked (needs the position from the game).
 
 position fen 2rr3k/1p4p1/5p1p/3p4/2nn1N2/P4P1P/BP3RP1/3R2K1 b - - 5 32
 broski is blind, saw g7g5 idiot
+[2026-11-30] fixed: plays d4f5 (-2.85), Stockfish also d4f5 (-1.93).
 
 position fen r1b1k2r/4b3/p1p1p3/4p3/q1P4p/1R4P1/P1Q1B2P/5RK1 b kq - 1 22 moves a4a5
+[2026-11-30] open: plays c2g6 (Stockfish -1.95 for it) where Stockfish prefers f1d1 (-1.21).
 position fen 8/qr2rpk1/2QR2pp/pp2p3/4P3/P6P/1PP3P1/1K3R2 b - - 5 35
+[2026-11-30] ok: plays b7d7 (-0.37), Stockfish b7b8 (-0.24), close.
