@@ -318,7 +318,7 @@ namespace chepp {
         }
 
         const Parameters& sp = m_parameters;
-        if (cutnode && depth >= sp.iir_depth && tt_move == Move::none()) {
+        if ((is_pv || cutnode) && depth >= sp.iir_depth && tt_move == Move::none()) {
             depth--;
         }
 
