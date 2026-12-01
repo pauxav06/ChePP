@@ -88,6 +88,16 @@ class SampleSet {
 template <typename T>
 using Samples = std::span<const std::vector<T>>;
 
+// Number of input values of a dense layer.
+template <typename Op>
+inline constexpr Usize input_count = [] {
+    if constexpr (requires { Op::input_size; }) {
+        return Op::input_size;
+    } else {
+        return Op::size;
+    }
+}();
+
 // What a benchmark sample of `Op` holds: feature indices for accumulators, input values otherwise.
 template <typename Op>
 struct SampleType {

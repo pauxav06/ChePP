@@ -47,32 +47,18 @@ Result<Layers> load_layers(const KernelRegistry& registry, std::span<const U8> b
     Layers               res{};
     std::optional<Error> error{};
 
-    auto load = [&]<typename Op>(LayerPtr<Op>& dst) {
-        if (error.has_value()) {
-            return;
-        }
-        if (auto layer = load_layer<Op>(registry, bytes); layer.has_value()) {
-            dst = std::move(*layer);
-        } else {
-            error = std::move(layer.error());
-        }
-    };
-
-    load(res.accum);
-    load(res.psqt);
-    load(res.pairwise);
-    for (auto& l : res.aff0) {
-        load(l);
-    }
-    load(res.sqr0);
-    load(res.relu1);
-    for (auto& l : res.aff1) {
-        load(l);
-    }
-    load(res.relu2);
-    for (auto& l : res.aff2) {
-        load(l);
-    }
+    for_each_layer(
+        [&]<typename Op>(LayerId, LayerPtr<Op>& dst) {
+            if (error.has_value()) {
+                return;
+            }
+            if (auto layer = load_layer<Op>(registry, bytes); layer.has_value()) {
+                dst = std::move(*layer);
+            } else {
+                error = std::move(layer.error());
+            }
+        },
+        res);
 
     if (error.has_value()) {
         return tl::unexpected{std::move(*error)};
@@ -88,50 +74,33 @@ Result<Layers> load_embedded_layers(const KernelRegistry& registry) noexcept {
 }
 
 Kernels make_default_kernels(const KernelRegistry& registry, const Layers& layers) noexcept {
-    auto make = [&](const auto& layer) {
-        auto kernel = registry.make_default_kernel(*layer);
-        ASSERT(kernel != nullptr);
-        return kernel;
-    };
-
     Kernels k{};
-    k.accum = make(layers.accum);
-    k.psqt  = make(layers.psqt);
-    k.pairwise = make(layers.pairwise);
-    k.sqr0     = make(layers.sqr0);
-    k.relu1 = make(layers.relu1);
-    k.relu2 = make(layers.relu2);
-    for (Usize b = 0; b < buckets; ++b) {
-        k.aff0[b] = make(layers.aff0[b]);
-        k.aff1[b] = make(layers.aff1[b]);
-        k.aff2[b] = make(layers.aff2[b]);
-    }
+    for_each_layer(
+        [&](LayerId, const auto& layer, auto& kernel) {
+            kernel = registry.make_default_kernel(*layer);
+            ASSERT(kernel != nullptr);
+        },
+        layers,
+        k);
     return k;
 }
 
-std::optional<Kernels> make_best_kernels(const KernelRegistry&   registry,
-                                         const Layers&           layers,
-                                         const LayerSamples&     samples,
-                                         const std::stop_token&  stop_token) noexcept {
-    bool ok   = true;
-    auto make = [&](const auto& layer, const auto& set) {
-        auto kernel = ok ? registry.make_best_kernel(*layer, stop_token, set.records()) : nullptr;
-        ok          = ok && kernel != nullptr;
-        return kernel;
-    };
-
+std::optional<Kernels> make_best_kernels(const KernelRegistry&  registry,
+                                         const Layers&          layers,
+                                         const LayerSamples&    samples,
+                                         const std::stop_token& stop_token) noexcept {
+    bool    ok = true;
     Kernels k{};
-    k.accum    = make(layers.accum, samples.updates);
-    k.psqt     = make(layers.psqt, samples.updates);
-    k.pairwise = make(layers.pairwise, samples.pairwise);
-    k.sqr0     = make(layers.sqr0, samples.act0);
-    k.relu1    = make(layers.relu1, samples.act0);
-    k.relu2    = make(layers.relu2, samples.relu2);
-    for (Usize b = 0; b < buckets; ++b) {
-        k.aff0[b] = make(layers.aff0[b], samples.aff0[b]);
-        k.aff1[b] = make(layers.aff1[b], samples.aff1[b]);
-        k.aff2[b] = make(layers.aff2[b], samples.aff2[b]);
-    }
+    for_each_layer(
+        [&](LayerId, const auto& layer, auto& kernel, const auto& set) {
+            if (ok) {
+                kernel = registry.make_best_kernel(*layer, stop_token, set.records());
+                ok     = kernel != nullptr;
+            }
+        },
+        layers,
+        k,
+        samples.inputs);
     if (!ok) {
         return std::nullopt;
     }
@@ -167,26 +136,14 @@ std::optional<Kernels> make_best_kernels(const KernelRegistry&   registry,
 
 std::string describe(const Layers& layers, const Kernels& kernels) noexcept {
     std::string res{};
-    auto        out  = std::back_inserter(res);
-    auto        line = [&](const std::string_view prefix, const auto& layer, const auto& kernel) {
-        fmt::format_to(out, "{:<10}{} ({})\n", prefix, layer->name(), kernel->name());
-    };
-
-    line("accum", layers.accum, kernels.accum);
-    line("psqt", layers.psqt, kernels.psqt);
-    line("pairwise", layers.pairwise, kernels.pairwise);
-    for (Usize b = 0; b < buckets; ++b) {
-        line(fmt::format("aff0[{}]", b), layers.aff0[b], kernels.aff0[b]);
-    }
-    line("sqr0", layers.sqr0, kernels.sqr0);
-    line("relu1", layers.relu1, kernels.relu1);
-    for (Usize b = 0; b < buckets; ++b) {
-        line(fmt::format("aff1[{}]", b), layers.aff1[b], kernels.aff1[b]);
-    }
-    line("relu2", layers.relu2, kernels.relu2);
-    for (Usize b = 0; b < buckets; ++b) {
-        line(fmt::format("aff2[{}]", b), layers.aff2[b], kernels.aff2[b]);
-    }
+    auto        out = std::back_inserter(res);
+    for_each_layer(
+        [&](const LayerId id, const auto& layer, const auto& kernel) {
+            const auto prefix = id.bucket < 0 ? std::string{id.name} : fmt::format("{}[{}]", id.name, id.bucket);
+            fmt::format_to(out, "{:<10}{} ({})\n", prefix, layer->name(), kernel->name());
+        },
+        layers,
+        kernels);
     return res;
 }
 
@@ -265,7 +222,8 @@ void Network::record_update(const std::span<const FT::FeatureT> added,
     std::vector<FT::FeatureT> record{static_cast<FT::FeatureT>(added.size())};
     record.insert(record.end(), added.begin(), added.end());
     record.insert(record.end(), removed.begin(), removed.end());
-    m_samples->updates.add(record);
+    m_samples->inputs.accum.add(record);
+    m_samples->inputs.psqt.add(record);
 }
 
 void Network::dbg_uci(const Color side) noexcept {
@@ -304,6 +262,17 @@ void Network::undo() noexcept {
     --m_top;
 }
 
+template <bool capture, typename Op>
+void Network::step(const KernelPtr<Op>&      kernel,
+                   SamplesOf<Op>* const      samples,
+                   const typename Op::Input* in,
+                   typename Op::Output*      out) noexcept {
+    if constexpr (capture) {
+        samples->add({in, input_count<Op>});
+    }
+    kernel->forward(in, out);
+}
+
 template <bool capture>
 std::pair<I32, I32> Network::forward_bucket(const Color side, const Usize b) noexcept {
     const auto& k = m_kernels;
@@ -313,24 +282,19 @@ std::pair<I32, I32> Network::forward_bucket(const Color side, const Usize b) noe
         top.insert(top.end(), accum(m_top, ~side), accum(m_top, ~side) + Accum::output_size);
         m_samples->top[b].add(top);
     }
-    if constexpr (capture) m_samples->pairwise.add({accum(m_top, side), Pairwise::input_size});
-    k.pairwise->forward(accum(m_top, side), m_relu.data());
+    auto* const in = capture ? &m_samples->inputs : nullptr;
+    step<capture>(k.pairwise, capture ? &in->pairwise : nullptr, accum(m_top, side), m_relu.data());
     k.pairwise->forward(accum(m_top, ~side), m_relu.data() + Pairwise::output_size);
 
-    if constexpr (capture) m_samples->aff0[b].add({m_relu.data(), Aff0::input_size});
-    k.aff0[b]->forward(m_relu.data(), m_aff.data());
+    step<capture>(k.aff0[b], capture ? &in->aff0[b] : nullptr, m_relu.data(), m_aff.data());
     const I32 skip = m_aff[Aff0::output_size - 1];
-    if constexpr (capture) m_samples->act0.add({m_aff.data(), SqrRelu0::size});
-    k.sqr0->forward(m_aff.data(), m_relu.data());
-    k.relu1->forward(m_aff.data(), m_relu.data() + m_sizes.scratch);
+    step<capture>(k.sqr0, capture ? &in->sqr0 : nullptr, m_aff.data(), m_relu.data());
+    step<capture>(k.relu1, capture ? &in->relu1 : nullptr, m_aff.data(), m_relu.data() + m_sizes.scratch);
     std::memcpy(m_relu.data() + SqrRelu0::size, m_relu.data() + m_sizes.scratch, Relu1::size);
 
-    if constexpr (capture) m_samples->aff1[b].add({m_relu.data(), Aff1::input_size});
-    k.aff1[b]->forward(m_relu.data(), m_aff.data());
-    if constexpr (capture) m_samples->relu2.add({m_aff.data(), Relu2::size});
-    k.relu2->forward(m_aff.data(), m_relu.data());
-    if constexpr (capture) m_samples->aff2[b].add({m_relu.data(), Aff2::input_size});
-    k.aff2[b]->forward(m_relu.data(), m_aff.data());
+    step<capture>(k.aff1[b], capture ? &in->aff1[b] : nullptr, m_relu.data(), m_aff.data());
+    step<capture>(k.relu2, capture ? &in->relu2 : nullptr, m_aff.data(), m_relu.data());
+    step<capture>(k.aff2[b], capture ? &in->aff2[b] : nullptr, m_relu.data(), m_aff.data());
 
     const I32 pos = (m_aff[0] + skip) * eval_scale / output_scale;
     const I32 mat = (psqt(m_top, side)[b] - psqt(m_top, ~side)[b]) / 2 * eval_scale / output_scale;

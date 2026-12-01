@@ -9,6 +9,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -16,42 +17,55 @@ namespace chepp::nnue {
 
 using namespace arch;
 
-// in network file order; the activation layers have no bytes
-struct Layers {
-    LayerPtr<Accum>                     accum;
-    LayerPtr<Psqt>                      psqt;
-    LayerPtr<Pairwise>                  pairwise;
-    std::array<LayerPtr<Aff0>, buckets> aff0;
-    LayerPtr<SqrRelu0>                  sqr0;
-    LayerPtr<Relu1>                     relu1;
-    std::array<LayerPtr<Aff1>, buckets> aff1;
-    LayerPtr<Relu2>                     relu2;
-    std::array<LayerPtr<Aff2>, buckets> aff2;
+// One `Slot<Op>` per layer, in network file order; the activation layers have no bytes.
+template <template <typename> class Slot>
+struct PerLayer {
+    Slot<Accum>                     accum;
+    Slot<Psqt>                      psqt;
+    Slot<Pairwise>                  pairwise;
+    std::array<Slot<Aff0>, buckets> aff0;
+    Slot<SqrRelu0>                  sqr0;
+    Slot<Relu1>                     relu1;
+    std::array<Slot<Aff1>, buckets> aff1;
+    Slot<Relu2>                     relu2;
+    std::array<Slot<Aff2>, buckets> aff2;
 };
 
-// One kernel per layer. Kernels are immutable and shared between networks / threads.
-struct Kernels {
-    KernelPtr<Accum>                     accum;
-    KernelPtr<Psqt>                      psqt;
-    KernelPtr<Pairwise>                  pairwise;
-    std::array<KernelPtr<Aff0>, buckets> aff0;
-    KernelPtr<SqrRelu0>                  sqr0;
-    KernelPtr<Relu1>                     relu1;
-    std::array<KernelPtr<Aff1>, buckets> aff1;
-    KernelPtr<Relu2>                     relu2;
-    std::array<KernelPtr<Aff2>, buckets> aff2;
+template <typename Op>
+using SamplesOf = SampleSet<typename SampleType<Op>::type>;
+
+using Layers = PerLayer<LayerPtr>;
+// Kernels are immutable and shared between networks / threads.
+using Kernels = PerLayer<KernelPtr>;
+
+struct LayerId {
+    std::string_view name;
+    int              bucket; // -1 when the layer is not per bucket
 };
+
+// Calls f(id, x.layer...) for every layer of the `PerLayer`s xs, in file order.
+template <typename F, typename... P>
+void for_each_layer(F&& f, P&... xs) {
+    const auto bucketed = [&](const std::string_view name, auto member) {
+        for (Usize b = 0; b < buckets; ++b) {
+            f(LayerId{name, static_cast<int>(b)}, member(xs)[b]...);
+        }
+    };
+    f(LayerId{"accum", -1}, xs.accum...);
+    f(LayerId{"psqt", -1}, xs.psqt...);
+    f(LayerId{"pairwise", -1}, xs.pairwise...);
+    bucketed("aff0", [](auto& x) -> auto& { return x.aff0; });
+    f(LayerId{"sqr0", -1}, xs.sqr0...);
+    f(LayerId{"relu1", -1}, xs.relu1...);
+    bucketed("aff1", [](auto& x) -> auto& { return x.aff1; });
+    f(LayerId{"relu2", -1}, xs.relu2...);
+    bucketed("aff2", [](auto& x) -> auto& { return x.aff2; });
+}
 
 // Real inputs of every layer, recorded by a capturing network.
 struct LayerSamples {
-    SampleSet<FT::FeatureT>             updates; // [n_added, added..., removed...], for accum and psqt
-    std::array<SampleSet<I16>, buckets> top;     // [side | ~side] accumulators, for whole-network timing
-    SampleSet<I16>                      pairwise;
-    std::array<SampleSet<U8>, buckets>  aff0;
-    SampleSet<I32>                      act0; // sqr0 and relu1 input
-    std::array<SampleSet<U8>, buckets>  aff1;
-    SampleSet<I32>                      relu2;
-    std::array<SampleSet<U8>, buckets>  aff2;
+    PerLayer<SamplesOf>                 inputs; // accum and psqt: [n_added, added..., removed...]
+    std::array<SampleSet<I16>, buckets> top;    // [side | ~side] accumulators, for whole-network timing
 };
 
 [[nodiscard]] Result<Layers> load_layers(const KernelRegistry& registry, std::span<const U8> bytes) noexcept;
@@ -101,6 +115,10 @@ class Network {
 
     template <bool capture>
     [[nodiscard]] std::pair<I32, I32> forward_bucket(Color side, Usize bucket) noexcept;
+    // Runs `kernel`, first recording its input into `samples` when capturing.
+    template <bool capture, typename Op>
+    static void step(const KernelPtr<Op>& kernel, SamplesOf<Op>* samples, const typename Op::Input* in,
+                     typename Op::Output* out) noexcept;
     void record_update(std::span<const FT::FeatureT> added, std::span<const FT::FeatureT> removed) noexcept;
     void                              refresh(const Position& pos, Color side) noexcept;
     void                              update(const Position& prev, const Position& next, Color side) noexcept;
