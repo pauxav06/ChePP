@@ -41,6 +41,10 @@ namespace chepp {
         m_param_handler.add<EngineParamButton>("Tune", [this] {
             return m_network->tune_sync(capture_samples()) ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
         });
+        m_param_handler.add<EngineParamCheck>("Auto Tune", m_params.auto_tune, false, [this] {
+            if (!m_params.auto_tune) return Result<void>{};
+            return m_network->tune_sync(capture_samples()) ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
+        });
         m_param_handler.add<EngineParamButton>("Tune Async", [this] {
             return m_network->tune(capture_samples()) ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
         });

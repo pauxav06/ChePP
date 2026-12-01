@@ -289,6 +289,7 @@ namespace chepp {
             int                      threads{};
             std::string              tb_path{};
             bool                     ponder{false}; // GUIs send it; pondering itself is driven by go ponder
+            bool                     auto_tune{false}; // tunes the kernels when set to true
             TimeManager::Params      tm{};
             SearchThread::Parameters tunables;
         };

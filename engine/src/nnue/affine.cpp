@@ -25,15 +25,15 @@ void register_affine_kernels(KernelRegistry& registry) noexcept {
 
     // First config is the default before tuning.
     registry.register_kernels<arch::Aff0,
-                              Sp{2, Op::SumOfMulQuadAdd},
+                              Row{8, Op::SumOfMulQuadAdd},
                               scalar_config,
                               Sp{1, Op::SumOfMulQuadAdd},
+                              Sp{2, Op::SumOfMulQuadAdd},
                               Sp{4, Op::SumOfMulQuadAdd},
                               Sp{2, Op::MulPairwiseAdd},
                               Col{4, Op::SumOfMulQuadAdd},
                               Col{8, Op::SumOfMulQuadAdd},
-                              Row{4, Op::SumOfMulQuadAdd},
-                              Row{8, Op::SumOfMulQuadAdd}>();
+                              Row{4, Op::SumOfMulQuadAdd}>();
     registry.register_kernels<arch::Aff1,
                               Col{2, Op::SumOfMulQuadAdd},
                               scalar_config,
