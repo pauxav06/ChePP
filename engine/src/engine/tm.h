@@ -26,23 +26,23 @@ class TimeManager {
     };
 
     struct Params {
-        int moves_to_go{14};          // assumed when the GUI does not send movestogo
+        int moves_to_go{15};          // assumed when the GUI does not send movestogo
         int min_time{1};              // ms
         int max_time{60 * 1000 * 60}; // ms
         int safety_margin{50};        // ms kept back for GUI / IO overhead
-        int inc_pct{75};              // share of the increment added to the soft limit
+        int inc_pct{71};              // share of the increment added to the soft limit
         int hard_mult{4};             // hard limit = soft limit * hard_mult, capped by hard_max_pct
         int hard_max_pct{40};         // hard limit never exceeds this share of the remaining time
 
         // soft limit scaling after each iteration, in hundredths (search.cpp, time_scale)
-        int iter_start_pct{60};                                   // no new iteration past this share of the scaled soft limit
+        int iter_start_pct{50};                                   // no new iteration past this share of the scaled soft limit
         int easy_depth{8};                                        // easy move check from this depth on
-        int easy_margin{150};                                     // every other move this much worse: easy move
-        int easy_pct{40};                                         // soft limit scale of an easy move
+        int easy_margin{143};                                     // every other move this much worse: easy move
+        int easy_pct{39};                                         // soft limit scale of an easy move
         int scale_min_depth{6};                                   // no scaling before this depth
-        std::array<int, 5> stability_pct{200, 130, 105, 90, 80}; // by iterations the best move stayed
-        int node_base{150};                                       // node scale = (base - best move's node share) * mult
-        int node_mult{135};
+        std::array<int, 5> stability_pct{193, 130, 105, 90, 67}; // by iterations the best move stayed
+        int node_base{160};                                       // node scale = (base - best move's node share) * mult
+        int node_mult{121};
         int drop_div{100};                                        // drop scale = 1 + score drop / div, clamped
         int drop_min{90};
         int drop_max{160};
