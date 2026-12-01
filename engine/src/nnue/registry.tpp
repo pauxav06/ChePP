@@ -11,8 +11,8 @@ KernelRegistry::OpEntry<Op>& KernelRegistry::get_or_create() noexcept {
     if (inserted) {
         OpEntry<Op> entry{};
         entry.make_layer = +[]() noexcept -> std::unique_ptr<Layer<Op>> { return std::make_unique<LayerDef<Op>>(); };
-        entry.benchmark  = +[](const Kernel<Op>& kernel) noexcept -> double {
-            return benchmark_closure(BenchmarkDef<Op>::make_closure(kernel));
+        entry.benchmark  = +[](const Kernel<Op>& kernel, const Samples<Sample<Op>> samples) noexcept {
+            return BenchmarkDef<Op>::make_closure(kernel, samples);
         };
         it->second = std::move(entry);
     }

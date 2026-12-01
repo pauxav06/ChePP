@@ -57,28 +57,20 @@ struct BenchmarkDef<Op> {
     using Input  = Op::Input;
     using Output = Op::Output;
 
-    [[nodiscard]] static BenchmarkClosure make_closure(const Kernel<Op>& kernel) noexcept {
-        SimdBuffer<Input> inputs(Op::input_size + kernel.input_padding());
-        fill_random(inputs, Input{0});
-        if constexpr (std::is_same_v<Input, U8>) {
-            // inputs come from clipped activations: about half of the 4-byte chunks are zero
-            std::mt19937 rng{1234};
-            for (Usize c = 0; c * 4 < inputs.size(); ++c) {
-                if (rng() % 2 == 0) std::fill_n(inputs.data() + c * 4, std::min<Usize>(4, inputs.size() - c * 4), U8{0});
+    [[nodiscard]] static BenchmarkClosure make_closure(const Kernel<Op>& kernel, const Samples<Input> samples) noexcept {
+        auto in = benchmark_rows(samples, Op::input_size, kernel.input_padding(), [](auto row) {
+            fill_random(row, Input{0});
+            if constexpr (std::is_same_v<Input, U8>) {
+                std::mt19937 rng{1234};
+                for (Usize c = 0; c * 4 < row.size(); ++c) {
+                    if (rng() % 2 == 0) std::fill_n(row.data() + c * 4, std::min<Usize>(4, row.size() - c * 4), U8{0});
+                }
             }
-        }
-        SimdBuffer<Output> outputs(Op::output_size + kernel.output_padding());
-        const Usize        repetitions = std::max(Usize{128000} / (Op::input_size * Op::output_size), Usize{1});
-
-        return [&kernel, repetitions, inputs = std::move(inputs), outputs = std::move(outputs)](
-                   BenchmarkClosureInput) mutable -> BenchmarkClosureOutput {
-            volatile BenchmarkClosureOutput out{};
-            for (Usize i{0}; i < repetitions; ++i) {
-                kernel.forward(inputs.data(), outputs.data());
-                out = out + static_cast<BenchmarkClosureOutput>(outputs[Op::output_size - 1]);
-            }
-            return out;
-        };
+        });
+        return dense_closure(std::move(in),
+                             SimdBuffer<Output>(Op::output_size + kernel.output_padding()),
+                             Op::input_size * Op::output_size,
+                             [&kernel](const Input* i, Output* o) { kernel.forward(i, o); });
     }
 };
 

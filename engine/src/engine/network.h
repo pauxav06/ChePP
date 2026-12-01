@@ -41,7 +41,16 @@ class NetworkHandle {
 
     [[nodiscard]] std::shared_ptr<Network> get() const noexcept {
         std::scoped_lock lock{m_mtx};
-        return std::make_shared<Network>(m_kernels);
+        auto             network = std::make_shared<Network>(m_kernels);
+        network->capture(m_capture);
+        return network;
+    }
+
+    // Networks made by get() record their layer inputs into `samples` (single-threaded use); nullptr stops it.
+    void capture(LayerSamples* samples) noexcept {
+        std::scoped_lock lock{m_mtx};
+        m_capture = samples;
+        ++m_version;
     }
 
     void print() const noexcept {
@@ -49,13 +58,13 @@ class NetworkHandle {
         fmt::print(stdout, "{}", describe(m_layers, m_kernels));
     }
 
-    bool tune() noexcept {
+    bool tune(LayerSamples samples) noexcept {
         if (m_tuning.exchange(true)) {
             fmt::println(stdout, "info string error: tuning is already running");
             return false;
         }
-        m_worker = std::jthread([this](const std::stop_token& st) {
-            auto res = make_best_kernels(*m_registry, m_layers, st);
+        m_worker = std::jthread([this, samples = std::move(samples)](const std::stop_token& st) {
+            auto res = make_best_kernels(*m_registry, m_layers, samples, st);
             if (res) {
                 std::scoped_lock lock{m_mtx};
                 m_kernels = std::move(*res);
@@ -69,12 +78,12 @@ class NetworkHandle {
         return true;
     }
 
-    bool tune_sync() noexcept {
+    bool tune_sync(const LayerSamples& samples) noexcept {
         if (m_tuning.exchange(true)) {
             fmt::println(stdout, "info string error: tuning is already running");
             return false;
         }
-        auto res = make_best_kernels(*m_registry, m_layers, std::stop_token{});
+        auto res = make_best_kernels(*m_registry, m_layers, samples, std::stop_token{});
         if (res) {
             std::scoped_lock lock{m_mtx};
             m_kernels = std::move(*res);
@@ -88,6 +97,7 @@ class NetworkHandle {
     std::unique_ptr<KernelRegistry> m_registry;
     Layers             m_layers{}; // immutable after construction
     Kernels            m_kernels{};
+    LayerSamples*      m_capture{nullptr};
     mutable std::mutex m_mtx{};
     std::atomic_bool   m_tuning{false};
     std::atomic<uint64_t> m_version{0};

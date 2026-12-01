@@ -8,6 +8,7 @@
 #include "search.h"
 #include "tm.h"
 
+#include <optional>
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -344,6 +345,14 @@ namespace chepp {
         // Fixed positions and depth on one thread; the node total is the search signature.
         void
         bench(const int depth);
+
+        // Searches the bench positions; the node total, or nothing on a bad position.
+        std::optional<uint64_t>
+        search_bench(int depth);
+
+        // Layer inputs recorded during a short bench search.
+        nnue::LayerSamples
+        capture_samples();
 
         void
         stop();

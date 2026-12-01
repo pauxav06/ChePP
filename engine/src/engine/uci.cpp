@@ -39,10 +39,10 @@ namespace chepp {
             return Result<void>{};
         });
         m_param_handler.add<EngineParamButton>("Tune", [this] {
-            return m_network->tune_sync() ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
+            return m_network->tune_sync(capture_samples()) ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
         });
         m_param_handler.add<EngineParamButton>("Tune Async", [this] {
-            return m_network->tune() ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
+            return m_network->tune(capture_samples()) ? Result<void>{} : fail(Errc::OptionFailed, "kernel tuning");
         });
         if (enable_tuning) {
             const auto add_spin = [this](const char* name, int& value, const int min, const int max) {
@@ -230,9 +230,8 @@ namespace chepp {
         m_network->print();
     }
 
-    void
-    UCIEngine::bench(const int depth) {
-        static constexpr std::array<std::string_view, 8> fens{
+    namespace {
+        constexpr std::array<std::string_view, 8> bench_fens{
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
             "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
@@ -242,26 +241,48 @@ namespace chepp {
             "8/4Q3/2p5/2k2p2/p3p3/1bq3PP/rr4N1/5B1K b - - 17 57",
             "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1",
         };
-        if (m_searcher.searching()) {
-            return;
-        }
-        uint64_t   nodes = 0;
-        const auto start = std::chrono::steady_clock::now();
-        for (const std::string_view fen : fens) {
+    } // namespace
+
+    std::optional<uint64_t>
+    UCIEngine::search_bench(const int depth) {
+        uint64_t nodes = 0;
+        for (const std::string_view fen : bench_fens) {
             ucinewgame();
             if (!m_pos.set_fen<true>(std::string{fen})) {
                 fmt::println(stdout, "info string error: bad bench fen {}", fen);
-                return;
+                return std::nullopt;
             }
             TimeManager::UCIConstraints constraints;
             constraints.depth = depth;
             nodes += m_searcher.run(m_pos, m_params.tunables, 1, {m_params.tm, constraints, {}});
         }
+        ucinewgame();
+        return nodes;
+    }
+
+    void
+    UCIEngine::bench(const int depth) {
+        if (m_searcher.searching()) {
+            return;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        const auto nodes = search_bench(depth);
+        if (!nodes) {
+            return;
+        }
         const auto time = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
-        ucinewgame();
-        fmt::println(stdout, "{} nodes {} nps", nodes, nodes * 1000 / std::max<uint64_t>(time, 1));
+        fmt::println(stdout, "{} nodes {} nps", *nodes, *nodes * 1000 / std::max<uint64_t>(time, 1));
         std::fflush(stdout);
+    }
+
+    nnue::LayerSamples
+    UCIEngine::capture_samples() {
+        nnue::LayerSamples samples{};
+        m_network->capture(&samples);
+        static_cast<void>(search_bench(9));
+        m_network->capture(nullptr);
+        return samples;
     }
 
     void

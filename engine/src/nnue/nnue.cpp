@@ -109,29 +109,58 @@ Kernels make_default_kernels(const KernelRegistry& registry, const Layers& layer
     return k;
 }
 
-std::optional<Kernels>
-make_best_kernels(const KernelRegistry& registry, const Layers& layers, const std::stop_token& stop_token) noexcept {
+std::optional<Kernels> make_best_kernels(const KernelRegistry&   registry,
+                                         const Layers&           layers,
+                                         const LayerSamples&     samples,
+                                         const std::stop_token&  stop_token) noexcept {
     bool ok   = true;
-    auto make = [&](const auto& layer) {
-        auto kernel = ok ? registry.make_best_kernel(*layer, stop_token) : nullptr;
+    auto make = [&](const auto& layer, const auto& set) {
+        auto kernel = ok ? registry.make_best_kernel(*layer, stop_token, set.records()) : nullptr;
         ok          = ok && kernel != nullptr;
         return kernel;
     };
 
     Kernels k{};
-    k.accum = make(layers.accum);
-    k.psqt  = make(layers.psqt);
-    k.pairwise = make(layers.pairwise);
-    k.sqr0     = make(layers.sqr0);
-    k.relu1 = make(layers.relu1);
-    k.relu2 = make(layers.relu2);
+    k.accum    = make(layers.accum, samples.updates);
+    k.psqt     = make(layers.psqt, samples.updates);
+    k.pairwise = make(layers.pairwise, samples.pairwise);
+    k.sqr0     = make(layers.sqr0, samples.act0);
+    k.relu1    = make(layers.relu1, samples.act0);
+    k.relu2    = make(layers.relu2, samples.relu2);
     for (Usize b = 0; b < buckets; ++b) {
-        k.aff0[b] = make(layers.aff0[b]);
-        k.aff1[b] = make(layers.aff1[b]);
-        k.aff2[b] = make(layers.aff2[b]);
+        k.aff0[b] = make(layers.aff0[b], samples.aff0[b]);
+        k.aff1[b] = make(layers.aff1[b], samples.aff1[b]);
+        k.aff2[b] = make(layers.aff2[b], samples.aff2[b]);
     }
     if (!ok) {
         return std::nullopt;
+    }
+
+    const bool has_tops = std::ranges::any_of(samples.top, [](const auto& set) { return !set.records().empty(); });
+    if (!has_tops) {
+        return k;
+    }
+    Kernels defaults = make_default_kernels(registry, layers);
+    auto    forward  = [&samples](const Kernels& kernels) -> BenchmarkClosure {
+        return [net = std::make_shared<Network>(kernels), &samples](BenchmarkClosureInput) -> BenchmarkClosureOutput {
+            BenchmarkClosureOutput sum = 0;
+            for (Usize b = 0; b < buckets; ++b) {
+                for (const auto& top : samples.top[b].records()) {
+                    sum += static_cast<BenchmarkClosureOutput>(net->replay(top.data(), b));
+                }
+            }
+            return sum;
+        };
+    };
+    const std::array closures{forward(defaults), forward(k)};
+    const auto       costs = time_closures(closures, stop_token);
+    if (costs.empty()) {
+        return std::nullopt;
+    }
+    if (costs[1] >= costs[0]) {
+        defaults.accum = k.accum;
+        defaults.psqt  = k.psqt;
+        return defaults;
     }
     return k;
 }
@@ -221,14 +250,28 @@ I32* Network::psqt(const Usize ply, const Color side) noexcept {
 }
 
 I32 Network::forward(const Color side) noexcept {
-    const auto [pos, mat] = forward_bucket(side, bucket());
+    const auto [pos, mat] = m_samples != nullptr ? forward_bucket<true>(side, bucket()) : forward_bucket<false>(side, bucket());
     return pos + mat;
+}
+
+I32 Network::replay(const I16* const top, const Usize b) noexcept {
+    std::copy_n(top, Accum::output_size, accum(m_top, Color::WHITE));
+    std::copy_n(top + Accum::output_size, Accum::output_size, accum(m_top, Color::BLACK));
+    return forward_bucket<false>(Color::WHITE, b).first;
+}
+
+void Network::record_update(const std::span<const FT::FeatureT> added,
+                            const std::span<const FT::FeatureT> removed) noexcept {
+    std::vector<FT::FeatureT> record{static_cast<FT::FeatureT>(added.size())};
+    record.insert(record.end(), added.begin(), added.end());
+    record.insert(record.end(), removed.begin(), removed.end());
+    m_samples->updates.add(record);
 }
 
 void Network::dbg_uci(const Color side) noexcept {
     fmt::print(stdout, "{:<8}{:<8}{:<8}{}\n", "Bucket", "PSQT", "Pos", "Total");
     for (Usize b = 0; b < buckets; ++b) {
-        const auto [pos, mat] = forward_bucket(side, b);
+        const auto [pos, mat] = forward_bucket<false>(side, b);
         fmt::print(stdout, "{:<8}{:<8}{:<8}{}{}\n", b, mat, pos, pos + mat, b == bucket() ? " <-" : "");
     }
 }
@@ -261,20 +304,32 @@ void Network::undo() noexcept {
     --m_top;
 }
 
+template <bool capture>
 std::pair<I32, I32> Network::forward_bucket(const Color side, const Usize b) noexcept {
     const auto& k = m_kernels;
 
+    if constexpr (capture) {
+        std::vector<I16> top(accum(m_top, side), accum(m_top, side) + Accum::output_size);
+        top.insert(top.end(), accum(m_top, ~side), accum(m_top, ~side) + Accum::output_size);
+        m_samples->top[b].add(top);
+    }
+    if constexpr (capture) m_samples->pairwise.add({accum(m_top, side), Pairwise::input_size});
     k.pairwise->forward(accum(m_top, side), m_relu.data());
     k.pairwise->forward(accum(m_top, ~side), m_relu.data() + Pairwise::output_size);
 
+    if constexpr (capture) m_samples->aff0[b].add({m_relu.data(), Aff0::input_size});
     k.aff0[b]->forward(m_relu.data(), m_aff.data());
     const I32 skip = m_aff[Aff0::output_size - 1];
+    if constexpr (capture) m_samples->act0.add({m_aff.data(), SqrRelu0::size});
     k.sqr0->forward(m_aff.data(), m_relu.data());
     k.relu1->forward(m_aff.data(), m_relu.data() + m_sizes.scratch);
     std::memcpy(m_relu.data() + SqrRelu0::size, m_relu.data() + m_sizes.scratch, Relu1::size);
 
+    if constexpr (capture) m_samples->aff1[b].add({m_relu.data(), Aff1::input_size});
     k.aff1[b]->forward(m_relu.data(), m_aff.data());
+    if constexpr (capture) m_samples->relu2.add({m_aff.data(), Relu2::size});
     k.relu2->forward(m_aff.data(), m_relu.data());
+    if constexpr (capture) m_samples->aff2[b].add({m_relu.data(), Aff2::input_size});
     k.aff2[b]->forward(m_relu.data(), m_aff.data());
 
     const I32 pos = (m_aff[0] + skip) * eval_scale / output_scale;
@@ -288,6 +343,9 @@ void Network::refresh(const Position& pos, const Color side) noexcept {
     auto&        cached         = m_cache_boards[idx(side)][idx(ksq)];
     const auto [added, removed] = FT::get_cache_diff(cached, boards, ksq, side);
 
+    if (m_samples != nullptr) {
+        record_update(added, removed);
+    }
     I16* const cache_accum = cached_accum(side, ksq);
     I32* const cache_psqt  = cached_psqt(side, ksq);
     m_kernels.accum->forward_incremental(
@@ -301,6 +359,9 @@ void Network::refresh(const Position& pos, const Color side) noexcept {
 
 void Network::update(const Position& prev, const Position& next, const Color side) noexcept {
     const auto [added, removed] = FT::get_incremental_features(prev, next, side);
+    if (m_samples != nullptr) {
+        record_update(added, removed);
+    }
     m_kernels.accum->forward_incremental(accum(m_top - 1, side),
                                          added.data(),
                                          added.size(),

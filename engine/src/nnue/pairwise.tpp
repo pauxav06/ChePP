@@ -27,21 +27,12 @@ struct BenchmarkDef<Op> {
     using Input  = Op::Input;
     using Output = Op::Output;
 
-    [[nodiscard]] static BenchmarkClosure make_closure(const Kernel<Op>& kernel) noexcept {
-        SimdBuffer<Input> inputs(Op::input_size);
-        fill_random(inputs, Input{-200}, Input{400});
-        SimdBuffer<Output> outputs(Op::output_size + kernel.output_padding());
-        const Usize        repetitions = std::max(Usize{128000} / Op::input_size, Usize{1});
-
-        return [&kernel, repetitions, inputs = std::move(inputs), outputs = std::move(outputs)](
-                   BenchmarkClosureInput) mutable -> BenchmarkClosureOutput {
-            volatile BenchmarkClosureOutput out{};
-            for (Usize i{0}; i < repetitions; ++i) {
-                kernel.forward(inputs.data(), outputs.data());
-                out = out + static_cast<BenchmarkClosureOutput>(outputs[Op::output_size - 1]);
-            }
-            return out;
-        };
+    [[nodiscard]] static BenchmarkClosure make_closure(const Kernel<Op>& kernel, const Samples<Input> samples) noexcept {
+        auto in = benchmark_rows(samples, Op::input_size, 0, [](auto row) { fill_random(row, Input{-200}, Input{400}); });
+        return dense_closure(std::move(in),
+                             SimdBuffer<Output>(Op::output_size + kernel.output_padding()),
+                             Op::input_size,
+                             [&kernel](const Input* i, Output* o) { kernel.forward(i, o); });
     }
 };
 

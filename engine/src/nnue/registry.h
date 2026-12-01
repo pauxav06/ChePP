@@ -32,7 +32,10 @@ class KernelRegistry {
     using LayerFactory = std::unique_ptr<Layer<Op>> (*)() noexcept;
 
     template <typename Op>
-    using BenchmarkFn = double (*)(const Kernel<Op>&) noexcept;
+    using Sample = typename SampleType<Op>::type;
+
+    template <typename Op>
+    using BenchmarkFn = BenchmarkClosure (*)(const Kernel<Op>&, Samples<Sample<Op>>) noexcept;
 
     template <typename Op>
     [[nodiscard]] LayerPtr<Op> make_layer() const noexcept {
@@ -92,33 +95,51 @@ class KernelRegistry {
         }
     }
 
+    // Benchmarks every kernel on `samples` of real inputs (synthetic ones when empty). The default kernel is kept
+    // unless another one is faster by more than `min_gain`.
     template <typename Op>
-    [[nodiscard]] KernelPtr<Op> make_best_kernel(const Layer<Op>& layer, const std::stop_token& stop_token) const
-        noexcept {
-        BenchmarkFn<Op> bench{};
+    [[nodiscard]] KernelPtr<Op> make_best_kernel(const Layer<Op>&           layer,
+                                                 const std::stop_token&     stop_token,
+                                                 const Samples<Sample<Op>> samples = {}) const noexcept {
+        constexpr double  min_gain = 0.03;
+        BenchmarkFn<Op>   bench{};
+        KernelFactory<Op> default_factory{};
         {
             std::scoped_lock lock{m_mtx};
             if (const auto* e = find<Op>(); e != nullptr) {
                 bench = e->benchmark;
+                if (e->default_config.has_value()) {
+                    default_factory = e->find(dispatch_target(), *e->default_config);
+                }
             }
         }
         if (bench == nullptr) {
             return nullptr;
         }
-        KernelPtr<Op> best{};
-        double        best_cost = 0;
+        std::vector<KernelPtr<Op>>    kernels{};
+        std::vector<BenchmarkClosure> closures{};
+        std::optional<Usize>          base{};
         for (const auto factory : factories<Op>(~HwyTarget{0})) {
-            if (stop_token.stop_requested()) {
-                return nullptr;
+            if (factory == default_factory) {
+                base = kernels.size();
             }
-            KernelPtr<Op> kernel{factory(layer)};
-            const double  cost = bench(*kernel);
-            if (!best || cost < best_cost) {
-                best      = std::move(kernel);
-                best_cost = cost;
+            kernels.emplace_back(factory(layer));
+            closures.push_back(bench(*kernels.back(), samples));
+        }
+        const auto costs = time_closures(closures, stop_token);
+        if (costs.empty()) {
+            return nullptr;
+        }
+        Usize best = base.value_or(0);
+        for (Usize i = 0; i < costs.size(); ++i) {
+            if (costs[i] < costs[best]) {
+                best = i;
             }
         }
-        return best;
+        if (base.has_value() && costs[best] > costs[*base] * (1.0 - min_gain)) {
+            best = *base;
+        }
+        return kernels[best];
     }
 
     template <typename Op, auto... cfgs>

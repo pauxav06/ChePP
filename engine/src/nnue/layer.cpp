@@ -17,9 +17,10 @@ HWY_AFTER_NAMESPACE();
 #if HWY_ONCE
 
 #include <hwy/aligned_allocator.h>
-#include <hwy/nanobenchmark.h>
+#include <hwy/timer.h>
 #include <hwy/targets.h>
 
+#include <algorithm>
 #include <limits>
 
 namespace chepp::nnue {
@@ -38,29 +39,25 @@ Usize simd_alignment() noexcept { return HWY_ALIGNMENT; }
 
 namespace chepp::nnue::layers {
 
-double benchmark_closure(const BenchmarkClosure& closure) noexcept {
-    hwy::FuncInput inputs[]{1};
-    hwy::Result    results[std::size(inputs)]{};
-
-    hwy::Params params{};
-    params.verbose           = false;
-    params.target_rel_mad    = 0.1;
-    params.precision_divisor = 256;
-    params.seconds_per_eval  = 4e-5;
-
-    const auto prev    = hwy::SetWarnFunc([](const char*, int, const char*) {});
-    const auto success = hwy::MeasureClosure(
-        [&closure](const hwy::FuncInput in) -> hwy::FuncOutput { return closure(in); },
-        std::data(inputs),
-        std::size(inputs),
-        std::data(results),
-        params);
-    hwy::SetWarnFunc(prev);
-
-    if (success != 0) {
-        return static_cast<double>(results->ticks);
+std::vector<double> time_closures(const std::span<const BenchmarkClosure> closures,
+                                  const std::stop_token&                   stop_token) noexcept {
+    constexpr int       rounds = 21;
+    std::vector<double> best(closures.size(), std::numeric_limits<double>::max());
+    for (const auto& closure : closures) {
+        static_cast<void>(closure(0));
     }
-    return std::numeric_limits<double>::max();
+    for (int r = 0; r < rounds; ++r) {
+        for (Usize i = 0; i < closures.size(); ++i) {
+            if (stop_token.stop_requested()) {
+                return {};
+            }
+            const auto start = hwy::timer::Start();
+            static_cast<void>(closures[i](0));
+            const auto stop = hwy::timer::Stop();
+            best[i]         = std::min(best[i], static_cast<double>(stop - start));
+        }
+    }
+    return best;
 }
 
 } // namespace chepp::nnue::layers

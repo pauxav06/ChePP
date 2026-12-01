@@ -42,14 +42,30 @@ struct Kernels {
     std::array<KernelPtr<Aff2>, buckets> aff2;
 };
 
+// Real inputs of every layer, recorded by a capturing network.
+struct LayerSamples {
+    SampleSet<FT::FeatureT>             updates; // [n_added, added..., removed...], for accum and psqt
+    std::array<SampleSet<I16>, buckets> top;     // [side | ~side] accumulators, for whole-network timing
+    SampleSet<I16>                      pairwise;
+    std::array<SampleSet<U8>, buckets>  aff0;
+    SampleSet<I32>                      act0; // sqr0 and relu1 input
+    std::array<SampleSet<U8>, buckets>  aff1;
+    SampleSet<I32>                      relu2;
+    std::array<SampleSet<U8>, buckets>  aff2;
+};
+
 [[nodiscard]] Result<Layers> load_layers(const KernelRegistry& registry, std::span<const U8> bytes) noexcept;
 
 [[nodiscard]] Result<Layers> load_embedded_layers(const KernelRegistry& registry) noexcept;
 
 [[nodiscard]] Kernels make_default_kernels(const KernelRegistry& registry, const Layers& layers) noexcept;
 
-[[nodiscard]] std::optional<Kernels>
-make_best_kernels(const KernelRegistry& registry, const Layers& layers, const std::stop_token& stop_token) noexcept;
+// Benchmarks the kernels of each layer on `samples`, then keeps the tuned forward kernels only if the whole network
+// is faster with them.
+[[nodiscard]] std::optional<Kernels> make_best_kernels(const KernelRegistry& registry,
+                                                       const Layers&         layers,
+                                                       const LayerSamples&   samples,
+                                                       const std::stop_token& stop_token) noexcept;
 
 [[nodiscard]] std::string describe(const Layers& layers, const Kernels& kernels) noexcept;
 
@@ -70,6 +86,12 @@ class Network {
     void update(const Position& prev, const Position& next) noexcept;
     void undo() noexcept;
 
+    // Records layer inputs into `samples` (not thread safe); nullptr stops recording.
+    void capture(LayerSamples* samples) noexcept { m_samples = samples; }
+
+    // Evaluates bucket `b` from given accumulators `top` = [side | ~side]; for benchmarks.
+    [[nodiscard]] I32 replay(const I16* top, Usize b) noexcept;
+
   private:
     struct Sizes {
         Usize accum{}, psqt{}, relu{}, aff{};
@@ -77,7 +99,9 @@ class Network {
     };
     [[nodiscard]] static Sizes compute_sizes(const Kernels& k) noexcept;
 
+    template <bool capture>
     [[nodiscard]] std::pair<I32, I32> forward_bucket(Color side, Usize bucket) noexcept;
+    void record_update(std::span<const FT::FeatureT> added, std::span<const FT::FeatureT> removed) noexcept;
     void                              refresh(const Position& pos, Color side) noexcept;
     void                              update(const Position& prev, const Position& next, Color side) noexcept;
 
@@ -96,6 +120,7 @@ class Network {
     SimdBuffer<I32>    m_psqt_stack;  // [ply][side][m_sizes.psqt]
     SimdBuffer<U8>     m_relu;
     SimdBuffer<I32>    m_aff;
+    LayerSamples*      m_samples{nullptr};
 
     // Refresh cache per perspective and king square.
     SimdBuffer<I16>                                                       m_cache_accum; // [side][ksq][accum]
